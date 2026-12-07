@@ -76,10 +76,43 @@ export function modelRoutePath(model) {
   return trimmed === "" ? "" : trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
 }
 
-export function modelFormat(model) {
+/**
+ * Every client format an AI Model declares (deduped, lowercased).
+ * Kong allows multiple — e.g. openai + anthropic on the same route so both
+ * Codex and Claude Code can call one virtual model.
+ */
+export function modelFormats(model) {
   const formats = Array.isArray(model?.formats) ? model.formats : [];
-  const type = formats[0]?.type;
-  return typeof type === "string" && type ? type.toLowerCase() : "openai";
+  const types = [];
+  for (const entry of formats) {
+    const type = typeof entry?.type === "string" ? entry.type.toLowerCase() : "";
+    if (type && !types.includes(type)) types.push(type);
+  }
+  return types.length ? types : ["openai"];
+}
+
+/** First declared format — used for display and as a fallback. */
+export function modelFormat(model) {
+  return modelFormats(model)[0];
+}
+
+/** True when any of the model's formats is in the agent's spoken set. */
+export function formatsIntersect(modelFormatsList, agentFormats) {
+  const wanted = new Set((agentFormats ?? []).map((f) => String(f).toLowerCase()));
+  return (modelFormatsList ?? []).some((f) => wanted.has(String(f).toLowerCase()));
+}
+
+/**
+ * Prefer an agent-compatible format when a model serves several.
+ * e.g. Claude Code picks anthropic from [openai, anthropic].
+ */
+export function selectFormatForAgent(modelFormatsList, agentFormats) {
+  const available = modelFormatsList ?? [];
+  for (const f of agentFormats ?? []) {
+    const needle = String(f).toLowerCase();
+    if (available.includes(needle)) return needle;
+  }
+  return null;
 }
 
 /**
@@ -107,6 +140,35 @@ function capabilities(model) {
   return Array.isArray(model?.capabilities) ? model.capabilities : [];
 }
 
+/** True when the model can do text generation (literal "generate" or "*" wildcard). */
+function hasGenerateCapability(model) {
+  const caps = capabilities(model);
+  return caps.includes(GENERATE) || caps.includes("*");
+}
+
+/**
+ * OpenAI "reasoning" model ids that reject tools + non-none reasoning_effort on
+ * /v1/chat/completions. Kong's Anthropic→OpenAI translation for Claude Code
+ * lands on that path with tools, so these upstreams 400 unless the gateway
+ * forces reasoning_effort=none (not currently configurable on the target) or
+ * the target is a non-reasoning chat model (e.g. gpt-4o / gpt-4o-mini).
+ */
+const OPENAI_REASONING_MODEL_RE =
+  /^(o[0-9]|gpt-5|gpt-6|.*-(luna|sol|terra)(?:$|[-.]))/i;
+
+export function openaiReasoningUpstreamWarning(targets) {
+  const hits = (targets ?? [])
+    .filter((t) => String(t?.provider ?? "").toLowerCase().includes("openai"))
+    .map((t) => t?.model)
+    .filter((name) => typeof name === "string" && OPENAI_REASONING_MODEL_RE.test(name));
+  if (hits.length === 0) return null;
+  return (
+    `upstream ${hits.join(", ")} is an OpenAI reasoning model: Claude Code tool ` +
+    `calls via Kong Anthropic→/v1/chat/completions will 400 unless reasoning_effort ` +
+    `is forced to "none" or the target is a non-reasoning model (gpt-4o / gpt-4o-mini).`
+  );
+}
+
 /** Upstream vendor models behind a virtual AI Model, for display only. */
 export function upstreamTargets(model) {
   const targets = Array.isArray(model?.targets) ? model.targets : [];
@@ -129,12 +191,12 @@ export function upstreamTargets(model) {
  * model with `formats[].type: anthropic` over an OpenAI target works fine.
  */
 export function claudeCodeCompatibility(model) {
-  const format = modelFormat(model);
-  if (format !== "anthropic") {
+  const formats = modelFormats(model);
+  if (!formats.includes("anthropic")) {
     return {
       ok: false,
       reason:
-        `serves the "${format}" format; Claude Code speaks the Anthropic Messages API. ` +
+        `serves the "${formats.join("/")}" format; Claude Code speaks the Anthropic Messages API. ` +
         `Set formats[].type to "anthropic" on this AI Model (Kong still translates to the upstream provider).`,
     };
   }
@@ -167,7 +229,7 @@ export function toProfile(model, gateway, options = {}) {
   }
 
   const caps = capabilities(model);
-  if (!caps.includes(GENERATE)) {
+  if (!hasGenerateCapability(model)) {
     const listed = caps.length ? caps.join(", ") : "none";
     return { profile: null, skipped: { name, reason: `no "generate" capability (has: ${listed})` } };
   }
@@ -185,7 +247,10 @@ export function toProfile(model, gateway, options = {}) {
     };
   }
 
-  const format = modelFormat(model);
+  const formats = modelFormats(model);
+  // Prefer anthropic for the diagnostic endpoint when dual-format: that is
+  // what Claude Code hits. OpenAI-speaking agents append their own suffix.
+  const format = formats.includes("anthropic") ? "anthropic" : formats[0];
   const routePath = modelRoutePath(model);
   const claudeCode = claudeCodeCompatibility(model);
 
@@ -196,6 +261,12 @@ export function toProfile(model, gateway, options = {}) {
       displayName: model.display_name || name,
       gatewayId: gateway.id,
       gatewayName: gateway.display_name || gateway.name || gateway.id,
+      /** All formats Kong exposes for this model (openai, anthropic, …). */
+      formats,
+      /**
+       * Preferred format for Claude-oriented display/endpoint. Agents that
+       * speak another listed format still match via `formats`.
+       */
       format,
       // Base URL a CLI points at. The CLI appends the endpoint suffix itself.
       baseUrl: origin + routePath,
@@ -204,6 +275,7 @@ export function toProfile(model, gateway, options = {}) {
       selector: modelSelector(model),
       capabilities: caps,
       targets: upstreamTargets(model),
+      openaiReasoningWarning: openaiReasoningUpstreamWarning(upstreamTargets(model)),
       policies: Array.isArray(model?.policies) ? model.policies : [],
       labels: model?.labels ?? {},
       requiresAuth: modelRequiresAuth(model),

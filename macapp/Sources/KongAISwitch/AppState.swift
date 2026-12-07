@@ -139,7 +139,9 @@ final class AppState: ObservableObject {
         guard let formats = selectedAgent?.formats, !formats.isEmpty else {
             return scoped
         }
-        return scoped.filter { formats.contains($0.format) }
+        // Match any declared format — dual openai+anthropic models must show
+        // for both Claude Code and Codex, not only the preferred `format`.
+        return scoped.filter { $0.matches(agentFormats: formats) }
     }
 
     /// Models on this gateway that the selected agent cannot call.

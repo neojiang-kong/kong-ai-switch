@@ -253,7 +253,7 @@ struct MenuView: View {
             return "not installed"
         }
         let scoped = state.modelsForGateway
-        let reachable = scoped.filter { agent.formats.contains($0.format) }.count
+        let reachable = scoped.filter { $0.matches(agentFormats: agent.formats) }.count
         let where_ = agent.configured ? (agent.model ?? "configured") : "not set"
         guard !scoped.isEmpty else { return where_ }
         return "\(where_) · \(reachable) model\(reachable == 1 ? "" : "s")"
@@ -478,7 +478,7 @@ struct MenuView: View {
             guard agent.id != state.selectedAgentId else { return nil }
             // Claude Desktop shares Claude Code's file, so offering both is noise.
             if let shared = agent.sharesConfigWith, shared == state.selectedAgentId { return nil }
-            let count = state.modelsForGateway.filter { agent.formats.contains($0.format) }.count
+            let count = state.modelsForGateway.filter { $0.matches(agentFormats: agent.formats) }.count
             return count > 0 ? (agent, count) : nil
         }
     }

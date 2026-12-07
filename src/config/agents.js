@@ -302,25 +302,52 @@ export function formatAgentsTable(rows) {
   return out;
 }
 
-/** Whether an agent can call a model served in the given Kong format. */
-export function agentSupportsFormat(agentId, format) {
-  return getAgent(agentId).formats.includes(String(format ?? "").toLowerCase());
+/** Normalize a profile/model format field into a lowercased list. */
+export function normalizeModelFormats(formatOrFormats) {
+  if (Array.isArray(formatOrFormats)) {
+    return formatOrFormats.map((f) => String(f ?? "").toLowerCase()).filter(Boolean);
+  }
+  const one = String(formatOrFormats ?? "").toLowerCase();
+  return one ? [one] : [];
+}
+
+/** Whether an agent can call a model served in the given Kong format(s). */
+export function agentSupportsFormat(agentId, formatOrFormats) {
+  const spoken = getAgent(agentId).formats;
+  return normalizeModelFormats(formatOrFormats).some((f) => spoken.includes(f));
+}
+
+/**
+ * Pick the format an agent should use when a model serves several.
+ * Prefers the agent's own format order (e.g. Copilot: openai before anthropic).
+ */
+export function resolveFormatForAgent(agentId, formatOrFormats) {
+  const spoken = getAgent(agentId).formats;
+  const available = normalizeModelFormats(formatOrFormats);
+  for (const f of spoken) {
+    if (available.includes(f)) return f;
+  }
+  // No overlap — caller must refuse rather than bind an unusable protocol.
+  return null;
 }
 
 /**
  * Which agents could use a given model, and why the others cannot.
  * Used to explain an omission rather than silently hiding a model.
+ * `formatOrFormats` may be a single format string or a list.
  */
-export function agentsForModel(format) {
+export function agentsForModel(formatOrFormats) {
+  const available = normalizeModelFormats(formatOrFormats);
+  const label = available.join("/") || String(formatOrFormats ?? "");
   const supported = [];
   const unsupported = [];
   for (const agent of listSwitchableAgents()) {
-    if (agent.formats.includes(String(format ?? "").toLowerCase())) supported.push(agent);
+    if (available.some((f) => agent.formats.includes(f))) supported.push(agent);
     else {
       unsupported.push({
         ...agent,
         reason:
-          `${agent.name} speaks ${agent.formats.join("/")}, but this model serves "${format}". ` +
+          `${agent.name} speaks ${agent.formats.join("/")}, but this model serves "${label}". ` +
           `Set the AI Model's formats[].type accordingly in Kong.`,
       });
     }
@@ -1409,21 +1436,25 @@ export async function applyToAgent(
   }
   const effective = authKind ? { ...profile, auth: authWithKind(profile.auth, authKind) } : profile;
 
-  if (!agent.formats.includes(effective.format)) {
+  const modelFormats = effective.formats ?? [effective.format];
+  const resolvedFormat = resolveFormatForAgent(agentId, modelFormats);
+  if (!resolvedFormat) {
     throw new Error(
-      `${agent.name} cannot call "${effective.name}": it serves the "${effective.format}" format, ` +
+      `${agent.name} cannot call "${effective.name}": it serves the "${normalizeModelFormats(modelFormats).join("/")}" format, ` +
         `and ${agent.name} speaks ${agent.formats.join("/")}.`,
     );
   }
+  // Bind the agent-specific format so Copilot/Codex/Claude each speak the right protocol.
+  const bound = { ...effective, format: resolvedFormat, formats: normalizeModelFormats(modelFormats) };
 
   const file = agent.configPath(home);
 
   if (agent.kind === "json-env") {
     const { settings, existed } = await readJsonSettings(file);
-    const next = applyJsonEnv(settings, effective, { token });
+    const next = applyJsonEnv(settings, bound, { token });
     const record = readAttribution(attribution);
     applyAttributionToEnv(next.env, record, {
-      credentialHeader: claudeCredentialHeader(effective),
+      credentialHeader: claudeCredentialHeader(bound),
       previous: previousAttribution ? readAttribution(previousAttribution) : undefined,
     });
     await writeAtomic(file, JSON.stringify(next, null, 2) + "\n");
@@ -1454,7 +1485,7 @@ export async function applyToAgent(
       existed = false;
     }
     const record = readAttribution(attribution, "codex");
-    await writeAtomic(file, applyCodexToml(existing, effective, { token, attribution: record }));
+    await writeAtomic(file, applyCodexToml(existing, bound, { token, attribution: record }));
     const wrapper = await writeAttributionWrapper(record, { home, environment, agentId: "codex" });
     return {
       agent: agent.id,
@@ -1470,19 +1501,19 @@ export async function applyToAgent(
 
   if (agent.kind === "copilot") {
     const { settings, existed } = await readJsonSettings(file);
-    const next = applyCopilotSettings(settings, effective);
+    const next = applyCopilotSettings(settings, bound);
     await writeAtomic(file, JSON.stringify(next, null, 2) + "\n");
     const envFile = agent.envPath(home);
-    await writeAtomic(envFile, applyCopilotEnv(effective, { token }));
+    await writeAtomic(envFile, applyCopilotEnv(bound, { token }));
     return { agent: agent.id, file, envFile, created: !existed };
   }
 
   if (agent.kind === "cursor-local") {
-    return applyCursorLocal(agent, effective, { token, home, userEnv });
+    return applyCursorLocal(agent, bound, { token, home, userEnv });
   }
 
   if (agent.kind === "claude-desktop-3p") {
-    return applyClaudeDesktop3p(agent, effective, {
+    return applyClaudeDesktop3p(agent, bound, {
       token,
       home,
       clientId,

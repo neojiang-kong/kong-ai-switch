@@ -12,10 +12,12 @@ import {
   gatewayOrigin,
   modelRoutePath,
   modelFormat,
+  modelFormats,
   clientModelId,
   modelSelector,
   buildProfiles,
   toProfile,
+  openaiReasoningUpstreamWarning,
 } from "../src/kong/models.js";
 
 const gateway = {
@@ -130,6 +132,72 @@ test("models without generate capability are skipped with a reason", () => {
   const { profile, skipped } = toProfile(embeddings, gateway);
   assert.equal(profile, null);
   assert.match(skipped.reason, /generate/);
+});
+
+test("a wildcard capability counts as generate for Claude Code", () => {
+  // Kong's "*" means every capability the target supports, including generate.
+  // Neo Demo's claudecode model is published this way.
+  const wildcard = {
+    ...claudeModel,
+    name: "claudecode",
+    display_name: "ClaudeCode",
+    capabilities: ["*"],
+    config: { route: { paths: ["/claudecode"] } },
+  };
+  const { profile, skipped } = toProfile(wildcard, gateway);
+  assert.equal(skipped, null);
+  assert.equal(profile.claudeCode.ok, true);
+  assert.equal(profile.name, "claudecode");
+  assert.equal(profile.baseUrl, "http://localhost:8000/claudecode");
+  assert.deepEqual(profile.capabilities, ["*"]);
+});
+
+
+test("dual openai+anthropic formats stay usable from Claude Code", () => {
+  // Neo Demo's claudecode publishes both formats; openai may be listed first.
+  const dual = {
+    ...claudeModel,
+    name: "claudecode",
+    formats: [{ type: "openai" }, { type: "anthropic" }],
+    capabilities: ["*"],
+    config: { route: { paths: ["/claudecode"] } },
+    targets: [
+      { name: "global.anthropic.claude-opus-5-5", provider: "bedrock", weight: 100 },
+      { name: "gpt-6.2-sol", provider: "openai-official", weight: 100 },
+    ],
+  };
+  assert.deepEqual(modelFormats(dual), ["openai", "anthropic"]);
+  const { profile, skipped } = toProfile(dual, gateway);
+  assert.equal(skipped, null);
+  assert.equal(profile.claudeCode.ok, true);
+  assert.deepEqual(profile.formats, ["openai", "anthropic"]);
+  // Prefer anthropic for Claude-oriented endpoint/display when both are present.
+  assert.equal(profile.format, "anthropic");
+  assert.equal(profile.endpoint, "http://localhost:8000/claudecode/v1/messages");
+  assert.equal(profile.baseUrl, "http://localhost:8000/claudecode");
+});
+
+
+test("openai reasoning upstreams warn for Claude Code tool path", () => {
+  assert.match(
+    openaiReasoningUpstreamWarning([{ model: "gpt-5.6-luna", provider: "openai-official" }]),
+    /reasoning model/,
+  );
+  assert.match(
+    openaiReasoningUpstreamWarning([{ model: "gpt-6.2-sol", provider: "openai-official" }]),
+    /gpt-6\.2-sol/,
+  );
+  assert.equal(
+    openaiReasoningUpstreamWarning([{ model: "gpt-4o-mini", provider: "openai-official" }]),
+    null,
+  );
+  const dual = {
+    ...claudeModel,
+    formats: [{ type: "openai" }, { type: "anthropic" }],
+    targets: [{ name: "gpt-5.6-luna", provider: "openai-official", weight: 100 }],
+  };
+  const { profile } = toProfile(dual, gateway);
+  assert.match(profile.openaiReasoningWarning, /gpt-5\.6-luna/);
 });
 
 test("disabled models are skipped", () => {

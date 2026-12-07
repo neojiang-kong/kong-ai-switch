@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.12
+
+### Fixes
+- **Dual-format AI Models show for Claude Code and Codex.** Models that declare both `openai` and `anthropic` in Kong (e.g. Bedrock `claude-opus-5-5`) were cached and filtered as only the first format, so Claude Code hid them. Sync now keeps every declared format; the menu bar matches any overlapping format.
+- Treat Kong capability `"*"` as generate so wildcard models remain switchable.
+- Warn when Claude Code is pointed at OpenAI reasoning upstreams that reject tools + `reasoning_effort` on `/v1/chat/completions`.
+
 ## 0.2.11
 
 ### Features

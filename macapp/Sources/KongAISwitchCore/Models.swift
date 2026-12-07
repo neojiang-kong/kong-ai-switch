@@ -135,6 +135,8 @@ public struct ModelProfile: Codable, Identifiable, Hashable, Sendable {
     public let gatewayId: String?
     public let gatewayName: String
     public let format: String
+    /// Every client format Kong exposes. Older CLIs omit this; fall back to `format`.
+    public let formats: [String]
     public let baseUrl: String
     public let clientModelId: String
     public let targets: [Target]
@@ -145,6 +147,51 @@ public struct ModelProfile: Codable, Identifiable, Hashable, Sendable {
     /// True when a storable key-auth credential exists in the Keychain.
     public let hasCredential: Bool?
 
+    public enum CodingKeys: String, CodingKey {
+        case id, name, displayName, gatewayId, gatewayName, format, formats
+        case baseUrl, clientModelId, targets, requiresAuth, auth, claudeCode
+        case active, hasCredential
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        gatewayId = try c.decodeIfPresent(String.self, forKey: .gatewayId)
+        gatewayName = try c.decode(String.self, forKey: .gatewayName)
+        format = try c.decode(String.self, forKey: .format)
+        let decodedFormats = try c.decodeIfPresent([String].self, forKey: .formats) ?? []
+        formats = decodedFormats.isEmpty ? [format] : decodedFormats
+        baseUrl = try c.decode(String.self, forKey: .baseUrl)
+        clientModelId = try c.decode(String.self, forKey: .clientModelId)
+        targets = try c.decode([Target].self, forKey: .targets)
+        requiresAuth = try c.decode(Bool.self, forKey: .requiresAuth)
+        auth = try c.decodeIfPresent(ModelAuth.self, forKey: .auth)
+        claudeCode = try c.decodeIfPresent(ClaudeCodeCompatibility.self, forKey: .claudeCode)
+        active = try c.decodeIfPresent(Bool.self, forKey: .active)
+        hasCredential = try c.decodeIfPresent(Bool.self, forKey: .hasCredential)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(displayName, forKey: .displayName)
+        try c.encodeIfPresent(gatewayId, forKey: .gatewayId)
+        try c.encode(gatewayName, forKey: .gatewayName)
+        try c.encode(format, forKey: .format)
+        try c.encode(formats, forKey: .formats)
+        try c.encode(baseUrl, forKey: .baseUrl)
+        try c.encode(clientModelId, forKey: .clientModelId)
+        try c.encode(targets, forKey: .targets)
+        try c.encode(requiresAuth, forKey: .requiresAuth)
+        try c.encodeIfPresent(auth, forKey: .auth)
+        try c.encodeIfPresent(claudeCode, forKey: .claudeCode)
+        try c.encodeIfPresent(active, forKey: .active)
+        try c.encodeIfPresent(hasCredential, forKey: .hasCredential)
+    }
+
     /// Upstream vendor models behind this virtual model, for display.
     public var upstreamSummary: String {
         let names = targets.compactMap(\.model)
@@ -153,6 +200,12 @@ public struct ModelProfile: Codable, Identifiable, Hashable, Sendable {
 
     /// Whether Claude Code can actually call this model.
     public var isUsable: Bool { claudeCode?.ok ?? true }
+
+    /// True when any of this model's formats is in the agent's spoken set.
+    public func matches(agentFormats: [String]) -> Bool {
+        let wanted = Set(agentFormats.map { $0.lowercased() })
+        return formats.contains { wanted.contains($0.lowercased()) }
+    }
 }
 
 /// A gateway cached from the last sync, for the in-app picker.

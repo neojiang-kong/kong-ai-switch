@@ -128,6 +128,29 @@ test("an agent refuses a model format it cannot call", async () => {
   );
 });
 
+
+test("dual-format models are usable from both Claude Code and Codex", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "kas-dual-"));
+  const dual = {
+    name: "claudecode",
+    displayName: "ClaudeCode",
+    format: "anthropic",
+    formats: ["openai", "anthropic"],
+    baseUrl: "http://localhost:8000/claudecode",
+    clientModelId: "claudecode",
+    requiresAuth: false,
+  };
+  await applyToAgent("claude-code", dual, { home });
+  const claude = JSON.parse(await readFile(path.join(home, ".claude", "settings.json"), "utf8"));
+  assert.equal(claude.env.ANTHROPIC_MODEL, "claudecode");
+  assert.equal(claude.env.ANTHROPIC_BASE_URL, "http://localhost:8000/claudecode");
+
+  const codexResult = await applyToAgent("codex", dual, { home });
+  const text = await readFile(codexResult.file, "utf8");
+  assert.match(text, /model = "claudecode"/);
+  assert.match(text, /base_url = "http:\/\/localhost:8000\/claudecode"/);
+});
+
 test("Codex gets a managed TOML block", async () => {
   const home = await scratchHome();
   const result = await applyToAgent("codex", openaiProfile, { home });

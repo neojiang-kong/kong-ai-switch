@@ -191,19 +191,28 @@ let modelJSON = """
     {"id":"g:raw","name":"raw-openai","displayName":"Raw OpenAI","gatewayName":"AI Quickstart",
      "format":"openai","baseUrl":"http://localhost:8000/openai","clientModelId":"raw-openai",
      "targets":[{"model":"gpt-5","provider":"openai-prod"}],
-     "requiresAuth":true,"claudeCode":{"ok":false,"reason":"serves the openai format"},"active":false}
+     "requiresAuth":true,"claudeCode":{"ok":false,"reason":"serves the openai format"},"active":false},
+    {"id":"g:opus","name":"claude-opus-5-5","displayName":"Opus","gatewayName":"Kong AI Gateway",
+     "format":"openai","formats":["openai","anthropic"],
+     "baseUrl":"http://localhost:8000/claude-opus-5-5","clientModelId":"claude-opus-5-5",
+     "targets":[{"model":"global.anthropic.claude-opus-5-5","provider":"bedrock-it"}],
+     "requiresAuth":false,"claudeCode":{"ok":true,"reason":null},"active":false}
   ]
 }
 """
 
 do {
     let list = try makeCLI(StubRunner(stdout: modelJSON)).listModels(environment: "mine")
-    checkEqual("decodes two profiles", list.profiles.count, 2)
+    checkEqual("decodes three profiles", list.profiles.count, 3)
     checkEqual("anthropic model is usable", list.profiles[0].isUsable, true)
     checkEqual("openai model is not usable", list.profiles[1].isUsable, false)
     checkEqual("upstream summary reads well", list.profiles[0].upstreamSummary, "claude-opus-4-8")
     checkEqual("active flag survives", list.profiles[0].active, true)
     checkEqual("auth requirement survives", list.profiles[1].requiresAuth, true)
+    checkEqual("dual-format falls back list", list.profiles[2].formats, ["openai", "anthropic"])
+    checkEqual("dual-format matches Claude", list.profiles[2].matches(agentFormats: ["anthropic"]), true)
+    checkEqual("dual-format matches Codex", list.profiles[2].matches(agentFormats: ["openai"]), true)
+    checkEqual("openai-only misses Claude", list.profiles[1].matches(agentFormats: ["anthropic"]), false)
 } catch {
     check("model decoding threw: \(error)", false)
 }

@@ -1211,8 +1211,13 @@ async function cmdList(flags) {
   // Codex's radio button is filled.
   const agentPointed = await agentStatus(targetAgent).catch(() => null);
 
-  const usable = entry.profiles.filter((p) => agentFormats.includes(p.format));
-  const incompatible = entry.profiles.filter((p) => !agentFormats.includes(p.format));
+  const profileFormats = (p) => p.formats ?? [p.format];
+  const usable = entry.profiles.filter((p) =>
+    profileFormats(p).some((f) => agentFormats.includes(f)),
+  );
+  const incompatible = entry.profiles.filter((p) =>
+    !profileFormats(p).some((f) => agentFormats.includes(f)),
+  );
   const shown = flags.all ? entry.profiles : usable;
 
   function isActiveForAgent(p) {
@@ -1296,7 +1301,7 @@ async function cmdList(flags) {
     return {
       marker: isActive ? "*" : " ",
       name: p.name,
-      format: p.format,
+      format: (p.formats ?? [p.format]).join("/"),
       upstream: upstream || "—",
       gateway: p.gatewayName,
     };
@@ -1332,7 +1337,7 @@ async function cmdList(flags) {
     process.stdout.write(`\nNot usable from ${agentName}:\n`);
     for (const p of incompatible) {
       process.stdout.write(
-        `  ${p.name} — serves the "${p.format}" format; ${agentName} speaks ${agentFormats.join("/")}.\n`,
+        `  ${p.name} — serves the "${(p.formats ?? [p.format]).join("/")}" format; ${agentName} speaks ${agentFormats.join("/")}.\n`,
       );
     }
   }
@@ -1374,9 +1379,10 @@ async function cmdUse(positional, flags) {
   // Check every requested agent against the model's format before writing
   // anything, so a two-agent switch cannot half-apply.
   for (const agent of resolvedAgents) {
-    if (!agent.formats.includes(profile.format)) {
+    const modelFormats = profile.formats ?? [profile.format];
+    if (!modelFormats.some((f) => agent.formats.includes(f))) {
       throw new UserError(
-        `${agent.name} cannot call "${profile.name}": it serves the "${profile.format}" format, ` +
+        `${agent.name} cannot call "${profile.name}": it serves the "${modelFormats.join("/")}" format, ` +
           `and ${agent.name} speaks ${agent.formats.join("/")}.\n` +
           `Switching would point ${agent.name} at an endpoint that returns 404.\n` +
           `To use this model from ${agent.name}, set the AI Model's formats[].type in Kong ` +
@@ -1468,6 +1474,13 @@ async function cmdUse(positional, flags) {
   }
 
   const result = applied.find((a) => a.agent === "claude-code") ?? applied[0];
+  if (
+    profile.openaiReasoningWarning &&
+    resolvedAgents.some((a) => a.id === "claude-code" || a.id === "claude-desktop")
+  ) {
+    process.stderr.write(`Warning: ${profile.openaiReasoningWarning}\n`);
+  }
+
   await writeState(putEnvironmentState(state, env.name, { ...entry, current: profile.id }));
 
   const attributionInfos = ATTRIBUTION_AGENT_IDS.filter((id) => applied.some((a) => a.agent === id)).map(
