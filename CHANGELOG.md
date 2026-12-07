@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.13
+
+### Features
+- **Publish Kong models into Claude Code `/model`.** `kong-ai-switch model-picker publish` (and the app’s **Publish /model** button when Claude Code is selected) writes a `modelPicker` lineup from synced anthropic-format models that share one data-plane URL. `show` / `clear` inspect or remove it. Requires Claude Code v2.1.242+.
+
 ## 0.2.12
 
 ### Fixes

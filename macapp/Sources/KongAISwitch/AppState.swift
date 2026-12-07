@@ -275,6 +275,18 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Publish synced Claude-reachable models into Claude Code's `/model` picker.
+    func publishModelPicker() {
+        let name = activeEnvironmentName
+        perform("Publishing /model") { cli in
+            try cli.publishModelPicker(environment: name, replaceBuiltin: true)
+        } then: { result in
+            let count = result.count ?? result.options?.count ?? 0
+            self.toast =
+                "Published \(count) model\(count == 1 ? "" : "s") to Claude Code /model. Restart Claude Code."
+        }
+    }
+
     /// Effective Desktop credential mode for the current switch.
     var effectiveDesktopCredentialMode: DesktopCredentialMode {
         credentialDesktopMode ?? desktopPrefs.credentialMode

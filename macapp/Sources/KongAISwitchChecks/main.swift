@@ -232,6 +232,25 @@ do {
 }
 
 do {
+    let result = try makeCLI(
+        StubRunner(
+            stdout: """
+            {"ok":true,"environment":"kongai","file":"/tmp/settings.json",
+             "baseUrl":"https://gw.example.com","replaceBuiltInOptions":true,"count":2,
+             "options":[{"model":"bedrock/opus","label":"Opus"},
+                        {"model":"zai/glm","label":"GLM","description":"upstream"}],
+             "skippedGroups":[{"baseUrl":"https://other.example","count":1}]}
+            """)
+    ).publishModelPicker(environment: "kongai")
+    checkEqual("model-picker count", result.count, 2)
+    checkEqual("model-picker base URL", result.baseUrl, "https://gw.example.com")
+    checkEqual("model-picker options decode", result.options?.count, 2)
+    checkEqual("model-picker skipped groups", result.skippedGroups?.count, 1)
+} catch {
+    check("model-picker decoding threw: \(error)", false)
+}
+
+do {
     let status = try makeCLI(
         StubRunner(
             stdout: """

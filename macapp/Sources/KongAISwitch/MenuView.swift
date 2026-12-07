@@ -603,6 +603,13 @@ struct MenuView: View {
                     .disabled(state.busy != nil || state.environments.isEmpty)
                 Button("Refresh") { state.refresh() }
                     .disabled(state.busy != nil)
+                if state.selectedAgentId == "claude-code" {
+                    Button("Publish /model") { state.publishModelPicker() }
+                        .disabled(state.busy != nil || state.usableModels.isEmpty)
+                        .help(
+                            "Write synced Claude-reachable models into Claude Code's /model picker (shared base URL only)"
+                        )
+                }
                 if state.selectedAgentId == "claude-desktop" {
                     Button("Desktop…") { state.beginDesktopSettings() }
                         .disabled(state.busy != nil)

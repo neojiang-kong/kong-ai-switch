@@ -52,7 +52,7 @@ Pre-built app (**latest release**, Apple Silicon / ad-hoc signed):
 
 Unzip, drag `KongAISwitch.app` into **Applications**, then open it. On first launch macOS may require **right-click → Open** (Gatekeeper) because the build is not Developer ID–notarized.
 
-Environment setup in the app has a Konnect **Region** picker (Auto-detect, US, EU, AU, ME, IN, SG). Claude Desktop options — credential mode (Static JWT vs Interactive OIDC) and OIDC fields — live under the **Desktop…** button in the panel footer, and Claude Code cost-attribution headers under **Attribution…** (shown when Claude Code is selected). The app carries a Kong icon in Finder and Launchpad.
+Environment setup in the app has a Konnect **Region** picker (Auto-detect, US, EU, AU, ME, IN, SG). Claude Desktop options — credential mode (Static JWT vs Interactive OIDC) and OIDC fields — live under the **Desktop…** button in the panel footer. With **Claude Code** selected, **Publish /model** writes synced models into Claude Code’s `/model` picker, and **Attribution…** edits cost-attribution headers. The app carries a Kong icon in Finder and Launchpad.
 
 **Requirement:** [Node.js 20+](https://nodejs.org/) (`brew install node`). The CLI ships **inside the app** — no separate checkout or `npm install` needed.
 
@@ -138,10 +138,28 @@ On macOS, tokens go to the login Keychain, so they stay out of your dotfiles and
 | `sync` | Pull the model catalogue for an environment |
 | `list` | Show switchable models for an agent. `--agent codex` to scope it, `--all` to include unusable ones, `--json` for scripting |
 | `use <model>` | Point an agent at a model. `--agent codex`, `--agent cursor`, or `--agent claude-code,codex` |
+| `model-picker publish\|show\|clear` | Fill Claude Code’s `/model` list from synced anthropic models (see below) |
 | `status` | Show where Claude Code points, and which environment it came from |
 | `attribution set\|show\|clear` | Cost-attribution headers Claude Code or Codex (`--agent codex`) sends, per environment (see below) |
 
 Every model command takes `--env <name>` to act on one environment without changing the active one.
+
+## Claude Code `/model` picker
+
+Official Claude Code `/model` is not a full Kong catalogue by default. This tool can **publish** every Claude-reachable AI Model that shares one data-plane URL into Claude Code’s `modelPicker` (Claude Code **v2.1.242+**).
+
+```bash
+kong-ai-switch sync
+kong-ai-switch model-picker publish
+# or in the app: select Claude Code → Publish /model
+```
+
+That writes `modelPicker` in `~/.claude/settings.json` (and aligns `ANTHROPIC_BASE_URL`). Restart Claude Code, then run `/model`.
+
+- Only models with an **anthropic** format are included.
+- Only models on the **same base URL** appear together — Claude Code sends one `ANTHROPIC_BASE_URL` for every `/model` choice. Path-per-model gateways still need `use` / the menu bar radio.
+- `--replace-builtin false` keeps Anthropic’s built-in rows and appends Kong’s; default is `true` (Kong list only).
+- `model-picker show` / `model-picker clear` inspect or remove the published block.
 
 ## Cost attribution for Claude Code
 

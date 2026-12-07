@@ -251,6 +251,29 @@ public struct SyncResult: Codable, Sendable {
     public let skipped: [Skipped]
 }
 
+/// Result of publishing synced models into Claude Code's `/model` picker.
+public struct ModelPickerPublishResult: Codable, Sendable {
+    public struct Option: Codable, Sendable {
+        public let model: String
+        public let label: String?
+        public let description: String?
+    }
+
+    public struct SkippedGroup: Codable, Sendable {
+        public let baseUrl: String
+        public let count: Int
+    }
+
+    public let ok: Bool
+    public let environment: String?
+    public let file: String
+    public let baseUrl: String
+    public let replaceBuiltInOptions: Bool?
+    public let count: Int?
+    public let options: [Option]?
+    public let skippedGroups: [SkippedGroup]?
+}
+
 public struct SwitchResult: Codable, Sendable {
     public let ok: Bool
     public let environment: String

@@ -48,6 +48,11 @@ import {
 } from "../config/secrets.js";
 import { switchTo, currentTarget, claudeSettingsPath } from "../config/claude.js";
 import {
+  publishModelPicker,
+  clearPublishedModelPicker,
+  showPublishedModelPicker,
+} from "../config/modelPicker.js";
+import {
   listAgents,
   getAgent,
   applyToAgent,
@@ -102,6 +107,10 @@ Models:
                        [--oidc-bearer-token-type access_token|id_token]
                        [--oidc-append-offline-access true|false]
                        [--oidc-auth-flow browser|broker]
+  kong-ai-switch model-picker publish [--env <name>] [--replace-builtin true|false]
+                       write Claude Code /model rows from synced anthropic models
+  kong-ai-switch model-picker show [--json]
+  kong-ai-switch model-picker clear
   kong-ai-switch credential set <model> --token <key> [--env <name>]
   kong-ai-switch credential clear <model> [--env <name>]
   kong-ai-switch credential show <model> [--env <name>]
@@ -1193,6 +1202,134 @@ async function cmdSync(flags) {
   }
 }
 
+function boolFlag(flags, name, fallback) {
+  const raw = flags[name];
+  if (raw === undefined) return fallback;
+  if (raw === true || raw === "true" || raw === "1" || raw === "yes") return true;
+  if (raw === false || raw === "false" || raw === "0" || raw === "no") return false;
+  throw new UserError(`--${name} expects true or false, got "${raw}".`);
+}
+
+/**
+ * Publish synced Kong models into Claude Code's `/model` picker (modelPicker).
+ * Only models that share one ANTHROPIC_BASE_URL can appear together.
+ */
+async function cmdModelPicker(positional, flags) {
+  const sub = positional[0];
+  if (!sub || sub === "help") {
+    throw new UserError('Usage: kong-ai-switch model-picker publish|show|clear [--env <name>]');
+  }
+
+  if (sub === "show") {
+    const result = await showPublishedModelPicker();
+    if (flags.json) {
+      emitJson({ ok: true, ...result });
+      return;
+    }
+    if (!result.modelPicker) {
+      process.stdout.write("No modelPicker published in Claude Code settings yet.\n");
+      return;
+    }
+    const options = result.modelPicker.options ?? [];
+    process.stdout.write(
+      `Claude Code /model (${options.length} row(s)` +
+        `${result.modelPicker.replaceBuiltInOptions ? ", replace built-in" : ""})\n` +
+        `Base URL: ${result.baseUrl ?? "—"}\n`,
+    );
+    for (const row of options) {
+      process.stdout.write(`  ${row.label ?? row.model}  ${row.model}\n`);
+    }
+    return;
+  }
+
+  if (sub === "clear") {
+    const result = await clearPublishedModelPicker();
+    if (flags.json) {
+      emitJson({ ok: true, ...result });
+      return;
+    }
+    process.stdout.write(
+      result.cleared
+        ? `Cleared modelPicker from ${result.file}\n`
+        : `No modelPicker to clear in ${result.file}\n`,
+    );
+    return;
+  }
+
+  if (sub !== "publish") {
+    throw new UserError(
+      `Unknown "model-picker" subcommand "${sub}". Try: publish, show, clear.`,
+    );
+  }
+
+  const { env } = await activeEnvironment(flags);
+  const state = await readState();
+  const entry = environmentState(state, env.name);
+  if (!entry.profiles.length) {
+    throw new UserError(`No models cached for "${env.name}". Run "kong-ai-switch sync" first.`);
+  }
+
+  const replaceBuiltInOptions = boolFlag(flags, "replace-builtin", true);
+  let preferredBaseUrl = typeof flags["base-url"] === "string" ? flags["base-url"] : undefined;
+  if (flags.gateway) {
+    const needle = String(flags.gateway);
+    const gateway = (entry.gateways ?? []).find(
+      (g) => g.id === needle || g.name === needle || g.displayName === needle,
+    );
+    const onGateway = entry.profiles.filter(
+      (p) => p.gatewayId === gateway?.id || p.gatewayName === gateway?.displayName || p.gatewayName === gateway?.name,
+    );
+    if (gateway && onGateway.length) {
+      preferredBaseUrl = preferredBaseUrl ?? onGateway[0].baseUrl;
+    }
+  }
+
+  let result;
+  try {
+    result = await publishModelPicker(entry.profiles, {
+      replaceBuiltInOptions,
+      preferredBaseUrl,
+    });
+  } catch (cause) {
+    if (cause?.code === "NO_PICKER_MODELS") throw new UserError(cause.message);
+    throw cause;
+  }
+
+  if (flags.json) {
+    emitJson({
+      ok: true,
+      environment: env.name,
+      file: result.file,
+      baseUrl: result.baseUrl,
+      replaceBuiltInOptions: result.replaceBuiltInOptions,
+      count: result.options.length,
+      options: result.options,
+      skippedGroups: result.skippedGroups,
+    });
+    return;
+  }
+
+  process.stdout.write(
+    `Published ${result.options.length} model(s) to Claude Code /model\n` +
+      `  file     ${result.file}\n` +
+      `  base URL ${result.baseUrl}\n` +
+      `  built-in ${result.replaceBuiltInOptions ? "replaced" : "kept (Kong rows appended)"}\n`,
+  );
+  for (const row of result.options) {
+    process.stdout.write(`  • ${row.label} (${row.model})\n`);
+  }
+  if (result.skippedGroups.length) {
+    process.stdout.write(
+      `\nSkipped ${result.skippedGroups.length} other base URL group(s) ` +
+        `(Claude Code can only use one ANTHROPIC_BASE_URL at a time):\n`,
+    );
+    for (const g of result.skippedGroups) {
+      process.stdout.write(`  ${g.count} model(s) @ ${g.baseUrl}\n`);
+    }
+  }
+  process.stdout.write("\nRestart Claude Code (or start a new session), then run /model.\n");
+}
+
 async function cmdList(flags) {
   const { env } = await activeEnvironment(flags);
   const state = await readState();
@@ -1719,6 +1856,9 @@ async function main() {
         return 0;
       case "agents":
         await cmdAgents(flags);
+        return 0;
+      case "model-picker":
+        await cmdModelPicker(positional, flags);
         return 0;
       case "attribution":
         await cmdAttribution(positional, flags);

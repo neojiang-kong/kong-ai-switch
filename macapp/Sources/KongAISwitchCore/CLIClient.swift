@@ -299,6 +299,17 @@ public struct KongCLI: Sendable {
         return try run(args, as: SyncResult.self)
     }
 
+    /// Write Claude Code `/model` rows from synced anthropic-format models.
+    public func publishModelPicker(
+        environment: String?,
+        replaceBuiltin: Bool = true
+    ) throws -> ModelPickerPublishResult {
+        var args = ["model-picker", "publish"]
+        if let environment { args += ["--env", environment] }
+        args += ["--replace-builtin", replaceBuiltin ? "true" : "false"]
+        return try run(args, as: ModelPickerPublishResult.self)
+    }
+
     /// Point one or more agents at a model.
     public func use(
         model: String,
