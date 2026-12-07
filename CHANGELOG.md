@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.14
+
+### Features
+- **Shared gateway API key.** `credential set-default` (app: **Default key…**) stores one key for every model in the environment. Per-model `credential set` still overrides it; `--clear-overrides` / **Overwrite per-model keys** replaces those overrides with the new default.
+
 ## 0.2.13
 
 ### Features

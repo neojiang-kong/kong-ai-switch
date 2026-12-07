@@ -120,9 +120,36 @@ struct CredentialView: View {
             }
 
             if usingKeyAuth {
-                Toggle("Remember in Keychain", isOn: $state.credentialRemember)
+                if !state.credentialEditingDefault {
+                    Toggle("Remember in Keychain", isOn: $state.credentialRemember)
+                        .font(.system(size: 12))
+                        .toggleStyle(.checkbox)
+                }
+                if state.credentialRemember || state.credentialEditingDefault {
+                    Toggle(
+                        state.credentialEditingDefault
+                            ? "Environment default (all models)"
+                            : "Also save as default for all models",
+                        isOn: $state.credentialSaveAsDefault
+                    )
                     .font(.system(size: 12))
                     .toggleStyle(.checkbox)
+                    .disabled(state.credentialEditingDefault)
+                    if state.credentialSaveAsDefault || state.credentialEditingDefault {
+                        Toggle(
+                            "Overwrite / clear per-model keys",
+                            isOn: $state.credentialClearOverrides
+                        )
+                        .font(.system(size: 12))
+                        .toggleStyle(.checkbox)
+                        Text(
+                            "Default key is shared. A per-model key still wins until you clear it or overwrite here."
+                        )
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             } else if !desktopInteractive {
                 Text("Not stored: OIDC tokens expire, and a stale one fails mid-session.")
                     .font(.system(size: 11))
@@ -157,11 +184,14 @@ struct CredentialView: View {
         if desktopInteractive {
             return "Claude Desktop will open its own browser login for \(profile.displayName). No token is written into the profile."
         }
+        if state.credentialEditingDefault, usingKeyAuth {
+            return "Paste the default API key for this environment. Every model without a per-model override will use it. Check overwrite to replace existing per-model keys."
+        }
         if state.credentialSaveOnly, usingKeyAuth {
-            return "Paste a new API key for \(profile.displayName). It is saved in your Keychain."
+            return "Paste a new API key for \(profile.displayName). Save as default to reuse it on every model, or leave unchecked to overwrite only this model."
         }
         if usingKeyAuth {
-            return "Paste your API key for \(profile.displayName). It stays in your Keychain for next time."
+            return "Paste your API key for \(profile.displayName). Save as default to share it across models, or keep it as a per-model override."
         }
         return "Paste a fresh OIDC bearer token for \(profile.displayName). It is used once and not stored."
     }

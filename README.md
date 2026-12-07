@@ -52,7 +52,7 @@ Pre-built app (**latest release**, Apple Silicon / ad-hoc signed):
 
 Unzip, drag `KongAISwitch.app` into **Applications**, then open it. On first launch macOS may require **right-click → Open** (Gatekeeper) because the build is not Developer ID–notarized.
 
-Environment setup in the app has a Konnect **Region** picker (Auto-detect, US, EU, AU, ME, IN, SG). Claude Desktop options — credential mode (Static JWT vs Interactive OIDC) and OIDC fields — live under the **Desktop…** button in the panel footer. With **Claude Code** selected, **Publish /model** writes synced models into Claude Code’s `/model` picker, and **Attribution…** edits cost-attribution headers. The app carries a Kong icon in Finder and Launchpad.
+Environment setup in the app has a Konnect **Region** picker (Auto-detect, US, EU, AU, ME, IN, SG). Claude Desktop options — credential mode (Static JWT vs Interactive OIDC) and OIDC fields — live under the **Desktop…** button in the panel footer. **Default key…** saves one gateway API key for all models (with an overwrite option). With **Claude Code** selected, **Publish /model** fills Claude Code’s `/model` picker, and **Attribution…** edits cost-attribution headers. The app carries a Kong icon in Finder and Launchpad.
 
 **Requirement:** [Node.js 20+](https://nodejs.org/) (`brew install node`). The CLI ships **inside the app** — no separate checkout or `npm install` needed.
 
@@ -139,6 +139,7 @@ On macOS, tokens go to the login Keychain, so they stay out of your dotfiles and
 | `list` | Show switchable models for an agent. `--agent codex` to scope it, `--all` to include unusable ones, `--json` for scripting |
 | `use <model>` | Point an agent at a model. `--agent codex`, `--agent cursor`, or `--agent claude-code,codex` |
 | `model-picker publish\|show\|clear` | Fill Claude Code’s `/model` list from synced anthropic models (see below) |
+| `credential set-default\|set\|clear-default\|clear\|show` | Gateway API keys: one default for the environment, optional per-model overrides |
 | `status` | Show where Claude Code points, and which environment it came from |
 | `attribution set\|show\|clear` | Cost-attribution headers Claude Code or Codex (`--agent codex`) sends, per environment (see below) |
 
@@ -261,6 +262,27 @@ The upstream vendor is unconstrained, because Kong translates: an AI Model with 
 A model appears in `list` when it is enabled in Kong, is a `model` type rather than a batch `api` type, declares the `generate` capability, serves a format the selected agent speaks, and has a reachable data plane address. Anything excluded is reported with a reason, so a missing model is never a silent mystery.
 
 Models behind an AI Auth Strategy need a consumer credential, via `--token` or `KONG_AI_TOKEN`. That is separate from the Konnect token, which is used only to read the catalogue.
+
+## Gateway API keys (shared default + overrides)
+
+If every model in an environment uses the **same** consumer key, save it once:
+
+```bash
+kong-ai-switch credential set-default --token 'your-shared-key'
+# replace the default and drop per-model overrides:
+kong-ai-switch credential set-default --token 'new-shared-key' --clear-overrides
+```
+
+Precedence when switching: `--token` / UI paste → `KONG_AI_TOKEN` → **per-model override** → **environment default**.
+
+```bash
+# overwrite one model with a different key (wins over the default)
+kong-ai-switch credential set claude-opus-5-5 --token 'other-key'
+kong-ai-switch credential clear claudecode          # drop override; fall back to default
+kong-ai-switch credential show                      # default + which models override it
+```
+
+In the app: **Default key…** in the footer, or when entering a key check **Also save as default for all models** and optionally **Overwrite / clear per-model keys**.
 
 ## Scope
 

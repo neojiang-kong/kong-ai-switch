@@ -391,8 +391,26 @@ public struct KongCLI: Sendable {
     }
 
     /// Save a long-lived API key without switching agents.
-    public func setCredential(model: String, environment: String?, token: String) throws {
-        var args = [location.script.path, "credential", "set", model, "--token", token]
+    ///
+    /// - `asDefault`: environment-wide key used by every model that has no override.
+    /// - `clearOverrides`: with `asDefault`, also drop per-model keys so the new default wins everywhere.
+    public func setCredential(
+        model: String?,
+        environment: String?,
+        token: String,
+        asDefault: Bool = false,
+        clearOverrides: Bool = false
+    ) throws {
+        var args = [location.script.path, "credential"]
+        if asDefault {
+            args += ["set-default", "--token", token]
+            if clearOverrides { args += ["--clear-overrides"] }
+        } else {
+            guard let model, !model.isEmpty else {
+                throw CLIError("A model name is required unless saving the default key.")
+            }
+            args += ["set", model, "--token", token]
+        }
         if let environment { args += ["--env", environment] }
         let result = try runner.run(
             executable: location.node, arguments: args, environment: childEnvironment)
@@ -402,9 +420,21 @@ public struct KongCLI: Sendable {
         }
     }
 
-    /// Remove a stored API key for one model.
-    public func clearCredential(model: String, environment: String?) throws {
-        var args = [location.script.path, "credential", "clear", model]
+    /// Remove a stored API key for one model, or the environment default.
+    public func clearCredential(
+        model: String?,
+        environment: String?,
+        clearDefault: Bool = false
+    ) throws {
+        var args = [location.script.path, "credential"]
+        if clearDefault {
+            args += ["clear-default"]
+        } else {
+            guard let model, !model.isEmpty else {
+                throw CLIError("A model name is required unless clearing the default key.")
+            }
+            args += ["clear", model]
+        }
         if let environment { args += ["--env", environment] }
         let result = try runner.run(
             executable: location.node, arguments: args, environment: childEnvironment)

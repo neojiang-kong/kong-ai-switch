@@ -43,6 +43,9 @@ import {
   setModelCredential,
   getModelCredential,
   deleteModelCredential,
+  setDefaultCredential,
+  getDefaultCredential,
+  deleteDefaultCredential,
   resolveModelCredential,
   BACKEND,
 } from "../config/secrets.js";
@@ -111,9 +114,15 @@ Models:
                        write Claude Code /model rows from synced anthropic models
   kong-ai-switch model-picker show [--json]
   kong-ai-switch model-picker clear
+  kong-ai-switch credential set-default --token <key> [--env <name>] [--clear-overrides]
+                       save one key for every model in the environment
   kong-ai-switch credential set <model> --token <key> [--env <name>]
+                       per-model override (wins over the default)
+  kong-ai-switch credential clear-default [--env <name>]
   kong-ai-switch credential clear <model> [--env <name>]
+  kong-ai-switch credential show-default [--env <name>]
   kong-ai-switch credential show <model> [--env <name>]
+  kong-ai-switch credential show [--env <name>]          default + overrides summary
   kong-ai-switch agents                                 which agents are installed, and where they point
   kong-ai-switch status
 
@@ -462,10 +471,97 @@ async function resolveModelProfile(envName, modelName) {
   return profile;
 }
 
+async function clearModelCredentialOverrides(envName, profiles) {
+  let cleared = 0;
+  for (const profile of profiles ?? []) {
+    if (await deleteModelCredential(envName, profile.name)) cleared += 1;
+  }
+  return cleared;
+}
+
+async function cmdCredentialSetDefault(flags) {
+  const token = typeof flags.token === "string" ? flags.token : null;
+  if (!token) {
+    throw new UserError(
+      "Usage: kong-ai-switch credential set-default --token <key> [--clear-overrides]",
+    );
+  }
+
+  const { env } = await activeEnvironment(flags);
+  const backend = await setDefaultCredential(env.name, token);
+  let clearedOverrides = 0;
+  if (flags["clear-overrides"] === true || flags["clear-overrides"] === "true") {
+    const entry = environmentState(await readState(), env.name);
+    clearedOverrides = await clearModelCredentialOverrides(env.name, entry.profiles);
+  }
+
+  if (flags.json) {
+    emitJson({
+      ok: true,
+      environment: env.name,
+      scope: "default",
+      backend,
+      clearedOverrides,
+    });
+    return;
+  }
+
+  process.stdout.write(
+    backend === BACKEND.KEYCHAIN
+      ? `Saved the default gateway key for "${env.name}" to your Keychain.\n`
+      : `Saved the default gateway key for "${env.name}" in process memory (Keychain unavailable).\n`,
+  );
+  process.stdout.write(
+    "Models without a per-model override will use this key. " +
+      "Overwrite one model with: kong-ai-switch credential set <model> --token <other-key>\n",
+  );
+  if (clearedOverrides > 0) {
+    process.stdout.write(`Cleared ${clearedOverrides} per-model override(s).\n`);
+  }
+}
+
+async function cmdCredentialClearDefault(flags) {
+  const { env } = await activeEnvironment(flags);
+  const removed = await deleteDefaultCredential(env.name);
+  if (flags.json) {
+    emitJson({ ok: true, environment: env.name, scope: "default", removed });
+    return;
+  }
+  process.stdout.write(
+    removed
+      ? `Removed the default gateway key for "${env.name}".\n`
+      : `No default gateway key stored for "${env.name}".\n`,
+  );
+}
+
+async function cmdCredentialShowDefault(flags) {
+  const { env } = await activeEnvironment(flags);
+  const stored = await getDefaultCredential(env.name);
+  const fromEnv = Boolean(process.env.KONG_AI_TOKEN);
+  if (flags.json) {
+    emitJson({
+      ok: true,
+      environment: env.name,
+      scope: "default",
+      hasDefaultKey: Boolean(stored),
+      hasEnvOverride: fromEnv,
+    });
+    return;
+  }
+  process.stdout.write(`default key (${env.name})\n`);
+  process.stdout.write(stored ? "  stored   yes\n" : "  stored   no\n");
+  if (fromEnv) process.stdout.write("  KONG_AI_TOKEN is set (overrides stored keys)\n");
+}
+
 async function cmdCredentialSet(positional, flags) {
   const modelName = positional[0];
   const token = typeof flags.token === "string" ? flags.token : null;
-  if (!modelName) throw new UserError("Usage: kong-ai-switch credential set <model> --token <key>");
+  if (!modelName) {
+    throw new UserError(
+      "Usage: kong-ai-switch credential set <model> --token <key>\n" +
+        "   or: kong-ai-switch credential set-default --token <key>",
+    );
+  }
   if (!token) throw new UserError("Pass the API key with --token.");
 
   const { env } = await activeEnvironment(flags);
@@ -485,41 +581,90 @@ async function cmdCredentialSet(positional, flags) {
 
   const backend = await setModelCredential(env.name, profile.name, token);
   if (flags.json) {
-    emitJson({ ok: true, environment: env.name, model: profile.name, backend });
+    emitJson({
+      ok: true,
+      environment: env.name,
+      model: profile.name,
+      scope: "model",
+      backend,
+    });
     return;
   }
 
   process.stdout.write(
     backend === BACKEND.KEYCHAIN
-      ? `Saved the key for "${profile.name}" to your Keychain.\n`
-      : `Could not reach the Keychain; the key was not saved.\n`,
+      ? `Saved a per-model override key for "${profile.name}" to your Keychain.\n`
+      : `Saved a per-model override key for "${profile.name}" in process memory (Keychain unavailable).\n`,
+  );
+  process.stdout.write(
+    "This key wins over the environment default. " +
+      "Clear the override with: kong-ai-switch credential clear " +
+      `${profile.name}\n`,
   );
 }
 
 async function cmdCredentialClear(positional, flags) {
   const modelName = positional[0];
-  if (!modelName) throw new UserError("Usage: kong-ai-switch credential clear <model>");
+  if (!modelName) {
+    throw new UserError(
+      "Usage: kong-ai-switch credential clear <model>\n" +
+        "   or: kong-ai-switch credential clear-default",
+    );
+  }
 
   const { env } = await activeEnvironment(flags);
   const profile = await resolveModelProfile(env.name, modelName);
   await deleteModelCredential(env.name, profile.name);
 
   if (flags.json) {
-    emitJson({ ok: true, environment: env.name, model: profile.name });
+    emitJson({ ok: true, environment: env.name, model: profile.name, scope: "model" });
     return;
   }
-  process.stdout.write(`Removed the stored key for "${profile.name}".\n`);
+  process.stdout.write(
+    `Removed the per-model override for "${profile.name}"` +
+      ` (falls back to the environment default if set).\n`,
+  );
 }
 
 async function cmdCredentialShow(positional, flags) {
   const modelName = positional[0];
-  if (!modelName) throw new UserError("Usage: kong-ai-switch credential show <model>");
-
   const { env } = await activeEnvironment(flags);
+  const fromEnv = Boolean(process.env.KONG_AI_TOKEN);
+  const hasDefault = Boolean(await getDefaultCredential(env.name));
+
+  if (!modelName) {
+    const entry = environmentState(await readState(), env.name);
+    const overrides = [];
+    for (const p of entry.profiles ?? []) {
+      if (await getModelCredential(env.name, p.name)) overrides.push(p.name);
+    }
+    if (flags.json) {
+      emitJson({
+        ok: true,
+        environment: env.name,
+        hasDefaultKey: hasDefault,
+        hasEnvOverride: fromEnv,
+        modelOverrides: overrides,
+      });
+      return;
+    }
+    process.stdout.write(`credentials (${env.name})\n`);
+    process.stdout.write(hasDefault ? "  default key     yes\n" : "  default key     no\n");
+    process.stdout.write(
+      overrides.length
+        ? `  model overrides ${overrides.join(", ")}\n`
+        : "  model overrides none\n",
+    );
+    if (fromEnv) process.stdout.write("  KONG_AI_TOKEN is set (overrides stored keys)\n");
+    return;
+  }
+
   const profile = await resolveModelProfile(env.name, modelName);
   const auth = profile.auth ?? { required: profile.requiresAuth };
   const stored = await getModelCredential(env.name, profile.name);
-  const fromEnv = Boolean(process.env.KONG_AI_TOKEN);
+  const resolved = await resolveModelCredential(env.name, profile.name, {
+    kind: auth.preferred?.kind,
+  });
 
   if (flags.json) {
     emitJson({
@@ -529,7 +674,9 @@ async function cmdCredentialShow(positional, flags) {
       required: auth.required,
       kind: auth.preferred?.kind ?? null,
       hasStoredKey: Boolean(stored),
+      hasDefaultKey: hasDefault,
       hasEnvOverride: fromEnv,
+      resolvedSource: resolved.source,
       strategies: auth.strategies ?? [],
     });
     return;
@@ -541,17 +688,26 @@ async function cmdCredentialShow(positional, flags) {
   }
 
   process.stdout.write(`${profile.name}\n`);
-  if (stored) process.stdout.write("  stored key   yes (Keychain)\n");
-  else process.stdout.write("  stored key   no\n");
-  if (fromEnv) process.stdout.write("  KONG_AI_TOKEN is set (overrides stored key)\n");
+  process.stdout.write(stored ? "  model override yes\n" : "  model override no\n");
+  process.stdout.write(hasDefault ? "  default key    yes\n" : "  default key    no\n");
+  process.stdout.write(`  resolves from  ${resolved.source}\n`);
+  if (fromEnv) process.stdout.write("  KONG_AI_TOKEN is set (overrides stored keys)\n");
   for (const s of auth.strategies ?? []) {
-    process.stdout.write(`  ${s.displayName ?? s.name} (${s.type ?? s.kind}) — ${s.hint ?? ""}\n`.trimEnd() + "\n");
+    process.stdout.write(
+      `  ${s.displayName ?? s.name} (${s.type ?? s.kind}) — ${s.hint ?? ""}\n`.trimEnd() + "\n",
+    );
   }
 }
 
 async function cmdCredential(positional, flags) {
   const [sub, ...rest] = positional;
   switch (sub) {
+    case "set-default":
+      return cmdCredentialSetDefault(flags);
+    case "clear-default":
+      return cmdCredentialClearDefault(flags);
+    case "show-default":
+      return cmdCredentialShowDefault(flags);
     case "set":
       return cmdCredentialSet(rest, flags);
     case "clear":
@@ -561,7 +717,7 @@ async function cmdCredential(positional, flags) {
       return cmdCredentialShow(rest, flags);
     default:
       throw new UserError(
-        `Unknown "credential" subcommand "${sub ?? ""}". Try: set, clear, show.`,
+        `Unknown "credential" subcommand "${sub ?? ""}". Try: set-default, set, clear-default, clear, show-default, show.`,
       );
   }
 }
@@ -1378,15 +1534,18 @@ async function cmdList(flags) {
     // Always return every profile. The menu bar app filters by selected agent
     // client-side; filtering here left Codex with "0 models" after a Claude
     // Code refresh, so the user could not switch to anything else.
+    const hasDefaultKey = Boolean(await getDefaultCredential(env.name));
     const rows = await Promise.all(
       entry.profiles.map(async (p) => {
         const storable = p.auth?.strategies?.some((s) => s.storable) ?? false;
-        const hasCredential =
-          storable && Boolean(await getModelCredential(env.name, p.name));
+        const hasModelKey = Boolean(await getModelCredential(env.name, p.name));
+        const hasCredential = storable && (hasModelKey || hasDefaultKey);
         return {
           ...p,
           active: isActiveForAgent(p),
           hasCredential: storable ? hasCredential : null,
+          hasModelCredential: storable ? hasModelKey : null,
+          hasDefaultCredential: storable ? hasDefaultKey : null,
         };
       }),
     );

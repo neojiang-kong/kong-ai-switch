@@ -76,6 +76,11 @@ final class AppState: ObservableObject {
     @Published var credentialUseKeyAuth = true
     @Published var credentialRemember = true
     @Published var credentialSaveOnly = false
+    /// Save as the environment default key (all models) instead of a per-model override.
+    @Published var credentialSaveAsDefault = false
+    /// When saving the default, also clear per-model overrides so the new key wins everywhere.
+    @Published var credentialClearOverrides = false
+    @Published var credentialEditingDefault = false
     @Published var credentialError: String?
     @Published var oidcSigningIn = false
 
@@ -476,6 +481,11 @@ final class AppState: ObservableObject {
         busy = "Switching"
         errorMessage = nil
 
+        let saveAsDefault = remember && (credentialSaveAsDefault || credentialEditingDefault)
+        let clearOverrides = saveAsDefault && credentialClearOverrides
+        // Per-model Keychain save only when remembering and not promoting to default.
+        let savePerModel = remember && !saveAsDefault
+
         let desktopOptions: DesktopWriterOptions? = agentId == "claude-desktop"
             ? DesktopWriterOptions(
                 credentialMode: desktopMode?.rawValue,
@@ -493,9 +503,18 @@ final class AppState: ObservableObject {
 
         Task.detached(priority: .userInitiated) {
             do {
+                if saveAsDefault, let tokenForCLI, !tokenForCLI.isEmpty {
+                    try cli.setCredential(
+                        model: nil,
+                        environment: name,
+                        token: tokenForCLI,
+                        asDefault: true,
+                        clearOverrides: clearOverrides
+                    )
+                }
                 let result = try cli.use(
                     model: model.name, environment: name, agents: [agentId],
-                    credential: tokenForCLI, save: remember, authKind: kind,
+                    credential: tokenForCLI, save: savePerModel, authKind: kind,
                     oidcClientId: clientId,
                     desktop: desktopOptions
                 )
@@ -505,6 +524,9 @@ final class AppState: ObservableObject {
                     self.credentialValue = ""
                     self.credentialError = nil
                     self.credentialSaveOnly = false
+                    self.credentialSaveAsDefault = false
+                    self.credentialClearOverrides = false
+                    self.credentialEditingDefault = false
                     self.credentialDesktopMode = nil
                     self.toast = self.switchToast(
                         displayName: result.displayName, agentId: agentId, agentName: agentName,
@@ -537,6 +559,9 @@ final class AppState: ObservableObject {
         credentialValue = ""
         credentialError = nil
         credentialSaveOnly = saveOnly
+        credentialSaveAsDefault = false
+        credentialClearOverrides = false
+        credentialEditingDefault = false
         credentialDesktopMode = selectedAgentId == "claude-desktop"
             ? desktopPrefs.credentialMode
             : nil
@@ -551,6 +576,22 @@ final class AppState: ObservableObject {
         credentialRemember = true
     }
 
+    /// Edit the environment-wide default gateway key (shared by all models).
+    func beginDefaultCredential() {
+        let candidate =
+            usableModels.first { $0.requiresAuth || $0.auth?.required == true }
+            ?? modelsForGateway.first { $0.requiresAuth || $0.auth?.required == true }
+        guard let model = candidate else {
+            toast = "No models in this environment need a gateway key."
+            return
+        }
+        beginCredential(for: model, saveOnly: true)
+        credentialSaveAsDefault = true
+        credentialEditingDefault = true
+        credentialUseKeyAuth = true
+        credentialRemember = true
+    }
+
     func cancelCredential() {
         oidcLoginTask?.cancel()
         oidcLoginTask = nil
@@ -559,6 +600,9 @@ final class AppState: ObservableObject {
         credentialValue = ""
         credentialError = nil
         credentialSaveOnly = false
+        credentialSaveAsDefault = false
+        credentialClearOverrides = false
+        credentialEditingDefault = false
         credentialDesktopMode = nil
     }
 
@@ -714,19 +758,35 @@ final class AppState: ObservableObject {
         }
 
         let name = activeEnvironmentName
+        let asDefault = credentialSaveAsDefault || credentialEditingDefault
+        let clearOverrides = asDefault && credentialClearOverrides
         busy = "Saving"
         credentialError = nil
 
         Task.detached(priority: .userInitiated) {
             do {
-                try cli.setCredential(model: model.name, environment: name, token: token)
+                try cli.setCredential(
+                    model: asDefault ? nil : model.name,
+                    environment: name,
+                    token: token,
+                    asDefault: asDefault,
+                    clearOverrides: clearOverrides
+                )
                 await MainActor.run {
                     self.busy = nil
                     self.credentialFor = nil
                     self.credentialValue = ""
                     self.credentialError = nil
                     self.credentialSaveOnly = false
-                    self.toast = "Saved key for \(model.displayName)."
+                    self.credentialSaveAsDefault = false
+                    self.credentialClearOverrides = false
+                    self.credentialEditingDefault = false
+                    self.toast =
+                        asDefault
+                        ? (clearOverrides
+                            ? "Saved default key and cleared per-model overrides."
+                            : "Saved default key for all models.")
+                        : "Saved override key for \(model.displayName)."
                     self.refresh()
                 }
             } catch {
@@ -741,7 +801,7 @@ final class AppState: ObservableObject {
     func clearCredential(for model: ModelProfile) {
         let name = activeEnvironmentName
         perform("Clearing") { cli in
-            try cli.clearCredential(model: model.name, environment: name)
+            try cli.clearCredential(model: model.name, environment: name, clearDefault: false)
         } then: { _ in
             self.toast = "Removed key for \(model.displayName)."
             self.refresh()

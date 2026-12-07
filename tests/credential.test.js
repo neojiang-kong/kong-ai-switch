@@ -11,7 +11,11 @@ import {
   setModelCredential,
   getModelCredential,
   deleteModelCredential,
+  setDefaultCredential,
+  getDefaultCredential,
+  deleteDefaultCredential,
   resolveModelCredential,
+  _resetCredentialMemory,
 } from "../src/config/secrets.js";
 import { putEnvironmentState, writeState, readState } from "../src/config/store.js";
 import { resolveProfile } from "../src/config/store.js";
@@ -31,28 +35,48 @@ const anthropicProfile = {
   },
 };
 
-test("a model credential round-trips through the keychain shim", async () => {
-  const calls = [];
-  const keychain = {
-    async run(_cmd, args) {
-      calls.push(args);
-      if (args[0] === "find-generic-password") {
-        const err = new Error("not found");
-        err.code = 44;
-        throw err;
-      }
-      return { stdout: "" };
-    },
-  };
-
-  // Simulate store then read via injected keychain hooks — use env override instead.
+test("a model credential round-trips through memory when keychain is off", async () => {
+  _resetCredentialMemory();
   const backend = await setModelCredential("mine", "claudecode", "my-key", { keychain: false });
   assert.equal(backend, "file");
+  assert.equal(await getModelCredential("mine", "claudecode", { keychain: false }), "my-key");
+  assert.equal(await deleteModelCredential("mine", "claudecode", { keychain: false }), true);
+  assert.equal(await getModelCredential("mine", "claudecode", { keychain: false }), null);
+});
 
-  void calls;
+test("environment default key is used when no per-model override exists", async () => {
+  _resetCredentialMemory();
+  await setDefaultCredential("mine", "shared-key", { keychain: false });
+  const resolved = await resolveModelCredential("mine", "claudecode", {
+    kind: "key-auth",
+    keychain: false,
+  });
+  assert.equal(resolved.credential, "shared-key");
+  assert.equal(resolved.source, "default");
+
+  await setModelCredential("mine", "claudecode", "override-key", { keychain: false });
+  const overridden = await resolveModelCredential("mine", "claudecode", {
+    kind: "key-auth",
+    keychain: false,
+  });
+  assert.equal(overridden.credential, "override-key");
+  assert.equal(overridden.source, "model");
+
+  await deleteModelCredential("mine", "claudecode", { keychain: false });
+  const again = await resolveModelCredential("mine", "other-model", {
+    kind: "key-auth",
+    keychain: false,
+  });
+  assert.equal(again.credential, "shared-key");
+  assert.equal(again.source, "default");
+
+  assert.equal(await getDefaultCredential("mine", { keychain: false }), "shared-key");
+  await deleteDefaultCredential("mine", { keychain: false });
+  assert.equal(await getDefaultCredential("mine", { keychain: false }), null);
 });
 
 test("resolveModelCredential prefers explicit, then env, then storage", async () => {
+  _resetCredentialMemory();
   const prev = process.env.KONG_AI_TOKEN;
   process.env.KONG_AI_TOKEN = "from-env";
   try {
@@ -77,6 +101,8 @@ test("resolveModelCredential prefers explicit, then env, then storage", async ()
 });
 
 test("OIDC models never read a stored key", async () => {
+  _resetCredentialMemory();
+  await setDefaultCredential("mine", "shared-key", { keychain: false });
   const resolved = await resolveModelCredential("mine", "claudecode", {
     kind: "openid-connect",
     keychain: false,

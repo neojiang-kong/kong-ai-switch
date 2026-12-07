@@ -610,6 +610,11 @@ struct MenuView: View {
                             "Write synced Claude-reachable models into Claude Code's /model picker (shared base URL only)"
                         )
                 }
+                Button("Default key…") { state.beginDefaultCredential() }
+                    .disabled(state.busy != nil || state.environments.isEmpty)
+                    .help(
+                        "Save one gateway API key for all models; overwrite per-model keys optionally"
+                    )
                 if state.selectedAgentId == "claude-desktop" {
                     Button("Desktop…") { state.beginDesktopSettings() }
                         .disabled(state.busy != nil)

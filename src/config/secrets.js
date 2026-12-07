@@ -54,70 +54,144 @@ function credentialAccountFor(envName, modelName) {
   return `consumer-key:${envName}:${modelName}`;
 }
 
-/** Store a key-auth credential for one model. */
-export async function setModelCredential(envName, modelName, value, { keychain } = {}) {
+/** Environment-wide default gateway key (shared across models). */
+function defaultCredentialAccountFor(envName) {
+  return `consumer-key-default:${envName}`;
+}
+
+/**
+ * In-process fallback when the Keychain is unavailable (tests / non-macOS).
+ * Not durable across processes — same limitation the FILE backend already had.
+ */
+const memoryCredentials = new Map();
+
+function memoryGet(account) {
+  const value = memoryCredentials.get(account);
+  return value === undefined || value === "" ? null : value;
+}
+
+function memorySet(account, value) {
+  memoryCredentials.set(account, String(value));
+}
+
+function memoryDelete(account) {
+  return memoryCredentials.delete(account);
+}
+
+/** @internal test helper */
+export function _resetCredentialMemory() {
+  memoryCredentials.clear();
+}
+
+async function writeCredential(account, value, description, { keychain } = {}) {
   const useKeychain = keychain ?? (await keychainAvailable());
-  if (!useKeychain) return BACKEND.FILE;
+  if (!useKeychain) {
+    memorySet(account, value);
+    return BACKEND.FILE;
+  }
 
   try {
     await run(
       "security",
       [
         "add-generic-password",
-        "-a", credentialAccountFor(envName, modelName),
+        "-a", account,
         "-s", SERVICE,
         "-w", value,
         "-U",
-        "-D", "kong-ai-switch gateway credential",
+        "-D", description,
       ],
       { timeout: TIMEOUT_MS },
     );
     return BACKEND.KEYCHAIN;
   } catch {
+    memorySet(account, value);
     return BACKEND.FILE;
   }
 }
 
-/** Read a model's stored credential, or null when absent. */
-export async function getModelCredential(envName, modelName, { keychain } = {}) {
+async function readCredential(account, { keychain } = {}) {
   const useKeychain = keychain ?? (await keychainAvailable());
-  if (!useKeychain) return null;
+  if (!useKeychain) return memoryGet(account);
 
   try {
     const { stdout } = await run(
       "security",
-      ["find-generic-password", "-a", credentialAccountFor(envName, modelName), "-s", SERVICE, "-w"],
+      ["find-generic-password", "-a", account, "-s", SERVICE, "-w"],
       { timeout: TIMEOUT_MS },
     );
     const value = stdout.replace(/\n$/, "");
     return value === "" ? null : value;
   } catch {
-    return null;
+    return memoryGet(account);
   }
 }
 
-export async function deleteModelCredential(envName, modelName, { keychain } = {}) {
+async function removeCredential(account, { keychain } = {}) {
   const useKeychain = keychain ?? (await keychainAvailable());
-  if (!useKeychain) return false;
+  let removed = memoryDelete(account);
+  if (!useKeychain) return removed;
 
   try {
     await run(
       "security",
-      ["delete-generic-password", "-a", credentialAccountFor(envName, modelName), "-s", SERVICE],
+      ["delete-generic-password", "-a", account, "-s", SERVICE],
       { timeout: TIMEOUT_MS },
     );
     return true;
   } catch {
-    return false;
+    return removed;
   }
+}
+
+/** Store a key-auth credential for one model (overrides the env default). */
+export async function setModelCredential(envName, modelName, value, { keychain } = {}) {
+  return writeCredential(
+    credentialAccountFor(envName, modelName),
+    value,
+    "kong-ai-switch gateway credential",
+    { keychain },
+  );
+}
+
+/** Read a model's stored credential, or null when absent. */
+export async function getModelCredential(envName, modelName, { keychain } = {}) {
+  return readCredential(credentialAccountFor(envName, modelName), { keychain });
+}
+
+export async function deleteModelCredential(envName, modelName, { keychain } = {}) {
+  return removeCredential(credentialAccountFor(envName, modelName), { keychain });
+}
+
+/** Store the default key used for every model in this environment. */
+export async function setDefaultCredential(envName, value, { keychain } = {}) {
+  return writeCredential(
+    defaultCredentialAccountFor(envName),
+    value,
+    "kong-ai-switch default gateway credential",
+    { keychain },
+  );
+}
+
+export async function getDefaultCredential(envName, { keychain } = {}) {
+  return readCredential(defaultCredentialAccountFor(envName), { keychain });
+}
+
+export async function deleteDefaultCredential(envName, { keychain } = {}) {
+  return removeCredential(defaultCredentialAccountFor(envName), { keychain });
 }
 
 /**
  * Resolve the credential to send to the gateway for one model.
  *
- * Precedence: an explicit value, then KONG_AI_TOKEN for one-off and CI use,
- * then the stored key. An OIDC bearer token is never read from storage,
- * because it expires and a stale one produces a confusing 401.
+ * Precedence:
+ *   1. explicit value (CLI --token / UI paste)
+ *   2. KONG_AI_TOKEN for one-off and CI use
+ *   3. per-model Keychain override
+ *   4. environment default Keychain key
+ *
+ * An OIDC bearer token is never read from storage, because it expires and a
+ * stale one produces a confusing 401.
  */
 export async function resolveModelCredential(
   envName,
@@ -134,7 +208,10 @@ export async function resolveModelCredential(
   }
 
   const stored = await getModelCredential(envName, modelName, { keychain });
-  if (stored) return { credential: stored, source: BACKEND.KEYCHAIN };
+  if (stored) return { credential: stored, source: "model", backend: BACKEND.KEYCHAIN };
+
+  const shared = await getDefaultCredential(envName, { keychain });
+  if (shared) return { credential: shared, source: "default", backend: BACKEND.KEYCHAIN };
 
   return { credential: null, source: BACKEND.NONE };
 }
