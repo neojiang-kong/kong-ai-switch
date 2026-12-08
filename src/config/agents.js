@@ -1074,21 +1074,58 @@ const CODEX_PROVIDER_END = "# <<< kong-ai-switch (managed-provider) <<<";
  * Strip every managed region we (or a prior revision) may have written.
  *
  * Handles the legacy single block (root keys + provider table together) and
- * the current two-part layout (root at top, provider at end).
+ * the current two-part layout (root at top, provider at end). Also removes
+ * orphan `[model_providers.kong]` tables left without markers — duplicates
+ * make Codex fail with modelProviderNotConfigured.
  */
 function stripCodexManaged(text) {
   let next = text ?? "";
   // Provider block first (distinct markers), then root / legacy single block.
-  next = stripMarkedRegion(next, CODEX_PROVIDER_BEGIN, CODEX_PROVIDER_END);
-  next = stripMarkedRegion(next, CODEX_MANAGED_BEGIN, CODEX_MANAGED_END);
+  // Strip repeatedly: a broken prior write can leave more than one pair.
+  next = stripAllMarkedRegions(next, CODEX_PROVIDER_BEGIN, CODEX_PROVIDER_END);
+  next = stripAllMarkedRegions(next, CODEX_MANAGED_BEGIN, CODEX_MANAGED_END);
+  next = stripOrphanKongProviderTables(next);
   return next;
 }
 
 function stripMarkedRegion(text, begin, end) {
   const beginAt = text.indexOf(begin);
-  const endAt = text.indexOf(end);
-  if (beginAt === -1 || endAt === -1 || endAt < beginAt) return text;
+  if (beginAt === -1) return text;
+  // End must follow this begin — an orphan earlier end marker must not win.
+  const endAt = text.indexOf(end, beginAt + begin.length);
+  if (endAt === -1) return text;
   return text.slice(0, beginAt) + text.slice(endAt + end.length);
+}
+
+function stripAllMarkedRegions(text, begin, end) {
+  let next = text ?? "";
+  for (let i = 0; i < 20; i += 1) {
+    const before = next;
+    next = stripMarkedRegion(next, begin, end);
+    if (next === before) break;
+  }
+  // Lone end/begin markers from interrupted writes.
+  next = next.replace(new RegExp(`^\\s*${escapeRegExp(begin)}\\s*$\\n?`, "gm"), "");
+  next = next.replace(new RegExp(`^\\s*${escapeRegExp(end)}\\s*$\\n?`, "gm"), "");
+  return next;
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Drop unmarked `[model_providers.kong]` / nested kong header tables.
+ * Codex rejects duplicate provider tables; leftovers from older writes or
+ * hand edits must not survive beside the managed-provider block.
+ */
+function stripOrphanKongProviderTables(text) {
+  if (!text) return text;
+  const parts = text.split(/(?=^\[model_providers\.[^\]]+\])/m);
+  return parts
+    .filter((part) => !/^\[model_providers\.kong(?:\.|\])/m.test(part))
+    .join("")
+    .replace(/\n{3,}/g, "\n\n");
 }
 
 /**
@@ -1102,8 +1139,9 @@ function managedCodexScope(text) {
     [CODEX_PROVIDER_BEGIN, CODEX_PROVIDER_END],
   ]) {
     const beginAt = text.indexOf(begin);
-    const endAt = text.indexOf(end);
-    if (beginAt !== -1 && endAt !== -1 && endAt > beginAt) {
+    if (beginAt === -1) continue;
+    const endAt = text.indexOf(end, beginAt + begin.length);
+    if (endAt !== -1) {
       parts.push(text.slice(beginAt, endAt + end.length));
     }
   }
@@ -1182,7 +1220,9 @@ function scrubCompetingCodexProviders(section, baseUrl) {
   return parts
     .map((part) => {
       if (!/^\[model_providers\./.test(part)) return part;
-      if (/^\[model_providers\.kong[\.\]]/.test(part)) return part;
+      // Orphan kong tables are removed in stripCodexManaged; never keep a
+      // second copy outside the managed-provider markers.
+      if (/^\[model_providers\.kong(?:\.|\])/m.test(part)) return "";
       const urlMatch = part.match(/^\s*base_url\s*=\s*"([^"]*)"/m);
       if (!urlMatch || normalizeCodexBaseUrl(urlMatch[1]) !== target) return part;
       let rewritten = part.replace(

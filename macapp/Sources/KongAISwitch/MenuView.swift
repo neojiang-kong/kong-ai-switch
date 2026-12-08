@@ -609,6 +609,11 @@ struct MenuView: View {
                         .help(
                             "Write synced Claude-reachable models into Claude Code's /model picker (shared base URL only)"
                         )
+                } else if state.selectedAgentId == "codex" {
+                    Text("Codex: pick a model above (Publish /model is Claude Code only)")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
                 }
                 Button("Default key…") { state.beginDefaultCredential() }
                     .disabled(state.busy != nil || state.environments.isEmpty)

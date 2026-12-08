@@ -157,6 +157,8 @@ kong-ai-switch model-picker publish
 
 That writes `modelPicker` in `~/.claude/settings.json` (and aligns `ANTHROPIC_BASE_URL`). Restart Claude Code, then run `/model`.
 
+**Publish /model is Claude Code only.** Codex has no equivalent settings key — select **Codex** in the app and pick a model (or `kong-ai-switch use <model> --agent codex`).
+
 - Only models with an **anthropic** format are included.
 - Only models on the **same base URL** appear together — Claude Code sends one `ANTHROPIC_BASE_URL` for every `/model` choice. Path-per-model gateways still need `use` / the menu bar radio.
 - `--replace-builtin false` keeps Anthropic’s built-in rows and appends Kong’s; default is `true` (Kong list only).

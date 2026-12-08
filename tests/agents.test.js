@@ -335,6 +335,55 @@ test("Codex scrub removes a competing custom provider aimed at the same gateway"
   assert.doesNotMatch(text, /requires_openai_auth = true/);
 });
 
+test("Codex rewrite removes duplicate orphan [model_providers.kong] tables", async () => {
+  const home = await scratchHome();
+  await mkdir(path.join(home, ".codex"), { recursive: true });
+  // Broken shape seen in the wild: an unmarked kong table + end marker, then
+  // a second managed-provider block. Codex then fails modelProviderNotConfigured.
+  await writeFile(
+    path.join(home, ".codex", "config.toml"),
+    [
+      "# >>> kong-ai-switch (managed) >>>",
+      'model_provider = "kong"',
+      'model = "stale"',
+      "# <<< kong-ai-switch (managed) <<<",
+      "",
+      "[model_providers.kong]",
+      'name = "Kong AI Gateway"',
+      'base_url = "https://old.example/ai"',
+      'wire_api = "responses"',
+      'experimental_bearer_token = "stale-jwt"',
+      "# <<< kong-ai-switch (managed-provider) <<<",
+      "",
+      "# >>> kong-ai-switch (managed-provider) >>>",
+      "[model_providers.kong]",
+      'name = "Kong AI Gateway"',
+      'base_url = "https://new.example"',
+      'wire_api = "responses"',
+      'http_headers = { apikey = "k" }',
+      "# <<< kong-ai-switch (managed-provider) <<<",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+
+  const keyAuthProfile = {
+    ...openaiProfile,
+    requiresAuth: true,
+    auth: {
+      required: true,
+      preferred: { kind: "key-auth", header: "apikey" },
+    },
+  };
+  await applyToAgent("codex", keyAuthProfile, { home, token: "fresh-key" });
+  const text = await readFile(path.join(home, ".codex", "config.toml"), "utf8");
+  assert.equal((text.match(/\[model_providers\.kong\]/g) || []).length, 1);
+  assert.match(text, /base_url = "http:\/\/localhost:8000\/openai"/);
+  assert.match(text, /http_headers = \{ apikey = "fresh-key" \}/);
+  assert.doesNotMatch(text, /stale-jwt/);
+  assert.doesNotMatch(text, /old\.example/);
+});
+
 test("Codex agentStatus reads model/baseUrl from the managed block only", async () => {
   const home = await scratchHome();
   await mkdir(path.join(home, ".codex"), { recursive: true });

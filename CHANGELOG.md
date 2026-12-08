@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.15
+
+### Fixes
+- **Codex `modelProviderNotConfigured`.** Orphan/`duplicate `[model_providers.kong]` tables in `~/.codex/config.toml` (often from an unmarked leftover plus a managed block) are stripped on every `use --agent codex`, so Codex can load the provider again.
+
 ## 0.2.14
 
 ### Features
