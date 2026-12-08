@@ -1840,6 +1840,12 @@ async function cmdUse(positional, flags) {
   process.stdout.write("\n");
   for (const a of applied) {
     process.stdout.write(`Wrote ${a.file}${a.created ? " (created)" : ""}.\n`);
+    if (a.responsesShim?.listenUrl) {
+      process.stdout.write(
+        `Codex Responses SSE shim: ${a.responsesShim.listenUrl} → ${a.responsesShim.upstreamBaseUrl}` +
+          `${a.responsesShim.reused ? " (reused)" : ""}\n`,
+      );
+    }
     if (a.envFile) {
       process.stdout.write(`Wrote ${a.envFile}\n`);
       process.stdout.write(`  source it before launching Copilot:  source ${a.envFile} && copilot\n`);

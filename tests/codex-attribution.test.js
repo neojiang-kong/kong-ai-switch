@@ -202,8 +202,8 @@ test("static Codex attribution joins the key-auth credential in http_headers", {
   assert.equal(kong.env_http_headers, undefined);
   assert.match(text, /http_headers = \{ apikey = "my-key", ai-cost-project = /);
   assert.doesNotMatch(text, /\[model_providers\.kong\.http_headers\]/);
-  // User keys stay where they were.
-  assert.equal(toml.disable_response_storage, true);
+  // Deprecated Codex key is stripped on rewrite so launches stay warning-free.
+  assert.equal(toml.disable_response_storage, undefined);
   assert.equal(toml.projects["/Users/example/demo"].trust_level, "trusted");
   assert.equal(toml.model_provider, "kong");
   assert.equal(result.attribution.enabled, true);
@@ -250,7 +250,8 @@ test("re-applying and disabling touch only attribution entries; later user table
   });
   assert.equal(toml.model_providers.kong.env_http_headers, undefined);
   assert.deepEqual(toml.tui, { notifications: true });
-  assert.equal(toml.disable_response_storage, true);
+  // Earlier applyToAgent already stripped the deprecated Codex key.
+  assert.equal(toml.disable_response_storage, undefined);
 
   // Disabling with no `previous` still finds the custom names via the marker.
   await applyCodexAttribution({ attribution: null, credentialHeader: "apikey", home });

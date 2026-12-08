@@ -381,6 +381,15 @@ struct MenuView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
+                    if state.selectedAgentId == "codex" {
+                        Text(
+                            "Codex needs OpenAI Responses (/responses). Prefer Neo Demo’s openai model on aigw, or enable /responses on this data plane."
+                        )
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+
                     // Offer the agents that can use them, so switching is one tap.
                     ForEach(agentsWithModels, id: \.agent.id) { entry in
                         Button {

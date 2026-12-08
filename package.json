@@ -1,6 +1,6 @@
 {
   "name": "kong-ai-switch",
-  "version": "0.2.16",
+  "version": "0.2.17",
   "private": true,
   "description": "Switch Claude Code, Claude Desktop, Codex, and Cursor between models served by Kong AI Gateway 2.0",
   "type": "module",
@@ -12,7 +12,7 @@
     "list": "node src/cli/index.js list",
     "use": "node src/cli/index.js use",
     "status": "node src/cli/index.js status",
-    "test": "node --test tests/*.test.js"
+    "test": "KONG_AI_SWITCH_RESPONSES_SHIM=0 node --test tests/*.test.js"
   },
   "engines": {
     "node": ">=20"

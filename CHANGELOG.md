@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.17
+
+### Fixes
+- **Codex end-to-end against Kong.** `use --agent codex` starts a local Responses SSE shim (`http://127.0.0.1:17832`) that converts buffered JSON `/responses` answers into the `text/event-stream` Codex requires (`response.completed`).
+- **Deprecated Codex config key.** `disable_response_storage` is stripped on rewrite so Codex no longer warns about an unrecognized setting.
+- **Clearer Codex empty/hidden UX.** Hidden-model copy points at Neo Demo / `/responses`-capable gateways instead of leaving users stuck on chat-only DPs.
+
 ## 0.2.16
 
 ### Fixes

@@ -35,6 +35,7 @@ import {
   usesAutoGit,
 } from "./attribution.js";
 import { detectAgentInstall } from "./install.js";
+import { ensureCodexResponsesShim } from "../proxy/shimControl.js";
 
 /** Local Claude Desktop 3P configLibrary root for this OS. */
 export function claudeDesktopLibraryDir(home = homedir()) {
@@ -1164,8 +1165,9 @@ function managedCodexScope(text) {
  * Credentials live in the provider block so launching `codex` needs no shell
  * export. Key-auth: apikey in http_headers only. OIDC: experimental_bearer_token.
  */
-function applyCodexToml(existing, profile, { token, attribution }) {
+function applyCodexToml(existing, profile, { token, attribution, baseUrl }) {
   const authLines = codexAuthLines(profile, token);
+  const providerBaseUrl = baseUrl || profile.baseUrl;
 
   const rootBlock = [
     CODEX_MANAGED_BEGIN,
@@ -1178,7 +1180,7 @@ function applyCodexToml(existing, profile, { token, attribution }) {
     CODEX_PROVIDER_BEGIN,
     "[model_providers.kong]",
     `name = "Kong AI Gateway"`,
-    `base_url = ${tomlString(profile.baseUrl)}`,
+    `base_url = ${tomlString(providerBaseUrl)}`,
     // Codex 0.148+ rejects wire_api = "chat" (chat/completions removed).
     // Requires the gateway to expose the OpenAI Responses API (/responses).
     `wire_api = "responses"`,
@@ -1191,7 +1193,11 @@ function applyCodexToml(existing, profile, { token, attribution }) {
   ].join("\n");
 
   let rest = stripCodexManaged(existing ?? "");
+  // Scrub competitors aimed at the real gateway and at the local SSE shim.
   rest = scrubCompetingCodexProviders(rest, profile.baseUrl).trim();
+  if (providerBaseUrl && providerBaseUrl !== profile.baseUrl) {
+    rest = scrubCompetingCodexProviders(rest, providerBaseUrl).trim();
+  }
   const text = rest === "" ? `${rootBlock}\n\n${providerBlock}\n` : `${rootBlock}\n\n${rest}\n\n${providerBlock}\n`;
   if (!attribution?.enabled) return text;
   return applyCodexAttributionToToml(text, attribution, { credentialHeader: claudeCredentialHeader(profile) });
@@ -1213,6 +1219,9 @@ function scrubCompetingCodexProviders(section, baseUrl) {
   // OpenAI Responses-only prefs — leave them unset for Kong-pointed Codex.
   next = next.replace(/^\s*model_reasoning_effort\s*=.*\n?/gm, "");
   next = next.replace(/^\s*model_verbosity\s*=.*\n?/gm, "");
+  // Removed in recent Codex builds; kept around it becomes an "unrecognized
+  // configuration setting" warning on every launch.
+  next = next.replace(/^\s*disable_response_storage\s*=.*\n?/gm, "");
   const target = normalizeCodexBaseUrl(baseUrl);
   if (!target) return next;
 
@@ -1336,8 +1345,9 @@ export function codexResponsesUnsupportedMessage(probe, { modelName } = {}) {
   return (
     `Codex requires the OpenAI Responses API (/responses) on the data plane` +
     `${model}.${chatHint} ` +
-    `Point Codex at an openai-format model whose gateway exposes /responses ` +
-    `(chat-only gateways will 404), or enable a /responses route on ${where}.`
+    `Switch to an environment whose openai model exposes /responses ` +
+    `(for example Neo Demo on aigw.duoj.au — chat-only hosted DPs will 404), ` +
+    `or enable a /responses route on ${where}.`
   );
 }
 
@@ -1558,6 +1568,8 @@ export async function applyToAgent(
     previousAttribution,
     environment,
     userEnv,
+    /** When true (default), Codex is pointed at a local SSE shim. */
+    responsesShim = process.env.KONG_AI_SWITCH_RESPONSES_SHIM !== "0",
   } = {},
 ) {
   const agent = getAgent(agentId);
@@ -1615,12 +1627,37 @@ export async function applyToAgent(
       existed = false;
     }
     const record = readAttribution(attribution, "codex");
-    await writeAtomic(file, applyCodexToml(existing, bound, { token, attribution: record }));
+    // Many Kong DPs return buffered JSON for stream:true /responses; Codex
+    // needs SSE ending in response.completed. Route via a local adapter.
+    let shimInfo = null;
+    let providerBaseUrl = bound.baseUrl;
+    if (responsesShim) {
+      shimInfo = await ensureCodexResponsesShim(bound.baseUrl, { home });
+      providerBaseUrl = shimInfo.listenUrl;
+    }
+    await writeAtomic(
+      file,
+      applyCodexToml(existing, bound, {
+        token,
+        attribution: record,
+        baseUrl: providerBaseUrl,
+      }),
+    );
     const wrapper = await writeAttributionWrapper(record, { home, environment, agentId: "codex" });
     return {
       agent: agent.id,
       file,
       created: !existed,
+      ...(shimInfo
+        ? {
+            responsesShim: {
+              listenUrl: shimInfo.listenUrl,
+              upstreamBaseUrl: shimInfo.upstreamBaseUrl,
+              pid: shimInfo.pid,
+              reused: shimInfo.reused,
+            },
+          }
+        : {}),
       attribution: {
         enabled: record.enabled,
         wrapperFile: wrapper.file,

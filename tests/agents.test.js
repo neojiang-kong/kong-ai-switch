@@ -328,13 +328,9 @@ test("Codex managed root keys sit at top; provider table at end (no open nested 
   assert.doesNotMatch(text, /\[model_providers\.kong\.http_headers\]/);
   // OpenAI-only; Kong/upstream rejects reasoning.effort for gateway model ids.
   assert.doesNotMatch(text, /model_reasoning_effort/);
-
-  // User root keys must remain root — not absorbed under http_headers.
-  const disableIdx = text.indexOf("disable_response_storage = true");
-  const httpHeadersIdx = text.indexOf("http_headers =");
-  assert.ok(disableIdx !== -1);
-  assert.ok(disableIdx < providerAt, "disable_response_storage must stay with user content");
-  assert.ok(httpHeadersIdx > providerAt);
+  // Deprecated Codex key — strip on rewrite so launches stay warning-free.
+  assert.doesNotMatch(text, /disable_response_storage/);
+  assert.ok(text.indexOf("http_headers =") > providerAt);
 });
 
 test("Codex scrub removes a competing custom provider aimed at the same gateway", async () => {
