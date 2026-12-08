@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.16
+
+### Fixes
+- **Claude Code `/model` picker aliases.** Leftover `CUSTOM_*` / `DEFAULT_*` env keys that hid the published Kong `modelPicker` list are cleared when publishing or switching Claude Code.
+- **Chat-only Codex gateways.** `use --agent codex` probes `/responses` and refuses data planes that only expose `/chat/completions`, so Codex does not 404 after a switch.
+
 ## 0.2.15
 
 ### Fixes
