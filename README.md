@@ -159,6 +159,8 @@ That writes `modelPicker` in `~/.claude/settings.json` (and aligns `ANTHROPIC_BA
 
 **Publish /model is Claude Code only.** Codex has no equivalent settings key — select **Codex** in the app and pick a model (or `kong-ai-switch use <model> --agent codex`).
 
+**Codex needs the OpenAI Responses API.** Current Codex builds use `wire_api = "responses"` and call `/responses` on the data plane. Chat-only gateways that only expose `/chat/completions` will 404 — enable a `/responses` route (or point Codex at an openai-format model on a gateway that already has one). `use --agent codex` probes `/responses` and refuses chat-only URLs with a clear error.
+
 - Only models with an **anthropic** format are included.
 - Only models on the **same base URL** appear together — Claude Code sends one `ANTHROPIC_BASE_URL` for every `/model` choice. Path-per-model gateways still need `use` / the menu bar radio.
 - `--replace-builtin false` keeps Anthropic’s built-in rows and appends Kong’s; default is `true` (Kong list only).
@@ -253,7 +255,7 @@ Your own settings and environment variables survive untouched. Writes are atomic
 
 **The model name you switch to is Kong's, not the vendor's.** An AI Model is a virtual model: `my-claude` may route to `claude-opus-4-8`, or load-balance across several providers. Send the upstream name and Kong will not route it. This tool always offers Kong's identifier, taking `config.route.model.values[0]` when an alias is set and the entity `name` otherwise.
 
-**Each agent speaks one protocol, so the model list is scoped to it.** Claude Code and Claude Desktop speak the Anthropic Messages API; Codex speaks OpenAI. The same gateway can serve both, but a given AI Model is reachable only from agents matching its `formats[].type`. A model the selected agent cannot call is hidden from `list` and refused by `use`, with an explanation, rather than being offered as a switch that would 404.
+**Each agent speaks one protocol, so the model list is scoped to it.** Claude Code and Claude Desktop speak the Anthropic Messages API; Codex speaks OpenAI **Responses** (`/responses`), not chat completions alone. The same gateway can serve both, but a given AI Model is reachable only from agents matching its `formats[].type`, and Codex additionally needs `/responses` on that data plane. A model the selected agent cannot call is hidden from `list` and refused by `use`, with an explanation, rather than being offered as a switch that would 404.
 
 The upstream vendor is unconstrained, because Kong translates: an AI Model with `formats[].type: anthropic` over a GPT-5 target works fine from Claude Code.
 

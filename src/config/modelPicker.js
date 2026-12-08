@@ -95,18 +95,48 @@ export function buildModelPickerOptions(profiles) {
 }
 
 /**
+ * Leftover single-model aliases from older Kong / cc-switch setups. When
+ * `modelPicker.replaceBuiltInOptions` is on, these override or hide the
+ * published list in Claude Code's `/model` UI.
+ */
+export const CONFLICTING_MODEL_PICKER_ENV_KEYS = [
+  "ANTHROPIC_CUSTOM_MODEL_OPTION",
+  "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME",
+  "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION",
+  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+  "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  "ANTHROPIC_SMALL_FAST_MODEL",
+];
+
+/** Drop known conflicting picker aliases from an env map (mutates). */
+export function stripConflictingModelPickerEnv(env) {
+  if (!env || typeof env !== "object") return env;
+  for (const key of CONFLICTING_MODEL_PICKER_ENV_KEYS) {
+    delete env[key];
+  }
+  return env;
+}
+
+/**
  * Apply a modelPicker lineup onto Claude Code settings without touching
  * unrelated keys. Also aligns ANTHROPIC_BASE_URL when provided so `/model`
  * selections hit the right data plane.
+ *
+ * With `replaceBuiltInOptions`, removes leftover CUSTOM_/DEFAULT_* model
+ * aliases that would otherwise hide the Kong list, and sets ANTHROPIC_MODEL
+ * to the first published option when the current value is not in that list.
  */
 export function applyModelPicker(
   settings,
   { options, baseUrl, replaceBuiltInOptions = true } = {},
 ) {
   const next = structuredClone(settings ?? {});
+  const opts = Array.isArray(options) ? options : [];
+  const replace = Boolean(replaceBuiltInOptions);
   next.modelPicker = {
-    replaceBuiltInOptions: Boolean(replaceBuiltInOptions),
-    options: Array.isArray(options) ? options : [],
+    replaceBuiltInOptions: replace,
+    options: opts,
   };
 
   const env = { ...(next.env ?? {}) };
@@ -117,14 +147,27 @@ export function applyModelPicker(
   if (!env.ANTHROPIC_AUTH_TOKEN && !env.ANTHROPIC_CUSTOM_HEADERS) {
     env.ANTHROPIC_AUTH_TOKEN = "kong-ai-gateway";
   }
+
+  if (replace) {
+    stripConflictingModelPickerEnv(env);
+    const models = new Set(opts.map((o) => o?.model).filter(Boolean));
+    const current = env.ANTHROPIC_MODEL;
+    if (models.size > 0 && (!current || !models.has(current))) {
+      env.ANTHROPIC_MODEL = opts.find((o) => o?.model)?.model;
+    }
+  }
+
   next.env = env;
   return next;
 }
 
-/** Remove a previously published modelPicker block. */
+/** Remove a previously published modelPicker block and conflicting aliases. */
 export function clearModelPicker(settings) {
   const next = structuredClone(settings ?? {});
   delete next.modelPicker;
+  if (next.env && typeof next.env === "object") {
+    stripConflictingModelPickerEnv(next.env);
+  }
   return next;
 }
 

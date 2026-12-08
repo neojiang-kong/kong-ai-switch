@@ -27,6 +27,8 @@ import {
   detectInstall,
   describeAgent,
   formatAgentsTable,
+  probeCodexResponsesSupport,
+  codexResponsesUnsupportedMessage,
 } from "../src/config/agents.js";
 
 const anthropicProfile = {
@@ -159,7 +161,46 @@ test("Codex gets a managed TOML block", async () => {
   assert.match(text, /model_provider = "kong"/);
   assert.match(text, /model = "my-gpt"/);
   assert.match(text, /base_url = "http:\/\/localhost:8000\/openai"/);
+  assert.match(text, /wire_api = "responses"/);
   assert.match(text, /\[model_providers\.kong\]/);
+});
+
+test("probeCodexResponsesSupport treats 401 as route present and 404 as missing", async () => {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    if (String(url).endsWith("/responses")) return { status: 401 };
+    if (String(url).endsWith("/chat/completions")) return { status: 401 };
+    return { status: 500 };
+  };
+  const ok = await probeCodexResponsesSupport("https://aigw.example", { fetchImpl });
+  assert.equal(ok.supportsResponses, true);
+  assert.equal(ok.chatOnly, false);
+  assert.equal(ok.responsesStatus, 401);
+
+  const chatOnly = await probeCodexResponsesSupport("https://chat-only.example", {
+    fetchImpl: async (url) => {
+      if (String(url).endsWith("/responses")) return { status: 404 };
+      return { status: 200 };
+    },
+  });
+  assert.equal(chatOnly.supportsResponses, false);
+  assert.equal(chatOnly.chatOnly, true);
+  assert.match(
+    codexResponsesUnsupportedMessage(chatOnly, { modelName: "gpt" }),
+    /Codex requires the OpenAI Responses API/,
+  );
+  assert.match(codexResponsesUnsupportedMessage(chatOnly, { modelName: "gpt" }), /\/chat\/completions/);
+});
+
+test("probeCodexResponsesSupport leaves supportsResponses null on network errors", async () => {
+  const probe = await probeCodexResponsesSupport("https://down.example", {
+    fetchImpl: async () => {
+      throw new Error("ECONNREFUSED");
+    },
+  });
+  assert.equal(probe.supportsResponses, null);
+  assert.match(probe.error, /ECONNREFUSED/);
 });
 
 test("Codex keeps the user's own TOML outside the managed block", async () => {

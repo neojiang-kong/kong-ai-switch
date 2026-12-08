@@ -68,6 +68,8 @@ import {
   describeAgent,
   formatAgentsTable,
   notSwitchableMessage,
+  probeCodexResponsesSupport,
+  codexResponsesUnsupportedMessage,
 } from "../config/agents.js";
 import {
   ATTRIBUTION_AGENTS,
@@ -1683,6 +1685,20 @@ async function cmdUse(positional, flags) {
           `Switching would point ${agent.name} at an endpoint that returns 404.\n` +
           `To use this model from ${agent.name}, set the AI Model's formats[].type in Kong ` +
           `(Kong still translates to whatever upstream provider it targets).`,
+      );
+    }
+  }
+
+  // Codex only speaks /responses. Refuse chat-only data planes before rewrite.
+  if (resolvedAgents.some((a) => a.id === "codex")) {
+    const probe = await probeCodexResponsesSupport(profile.baseUrl);
+    if (probe.supportsResponses === false) {
+      throw new UserError(codexResponsesUnsupportedMessage(probe, { modelName: profile.name }));
+    }
+    if (probe.supportsResponses == null && probe.error && !flags.json) {
+      process.stderr.write(
+        `Warning: could not probe ${profile.baseUrl}/responses (${probe.error}). ` +
+          `Codex needs the OpenAI Responses API; a chat-only gateway will 404.\n`,
       );
     }
   }

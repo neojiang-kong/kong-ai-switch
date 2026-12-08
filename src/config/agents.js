@@ -1251,6 +1251,96 @@ function normalizeCodexBaseUrl(url) {
     .toLowerCase();
 }
 
+/**
+ * Codex (0.148+) only speaks the OpenAI Responses API (`wire_api = "responses"`).
+ * A chat-only data plane returns 404 on `/responses` even when `/chat/completions`
+ * works. Probe both paths with a cheap POST so `use --agent codex` can fail with
+ * a clear message instead of a bare Codex 404.
+ *
+ * Status meanings:
+ * - 404 → route missing
+ * - 401 / 400 / 405 / 415 → route exists (auth or body rejected)
+ * - network/timeout → unknown (do not block the switch)
+ */
+export async function probeCodexResponsesSupport(
+  baseUrl,
+  { fetchImpl = globalThis.fetch, timeoutMs = 5000 } = {},
+) {
+  const origin = String(baseUrl || "").trim().replace(/\/+$/, "");
+  if (!origin) {
+    return {
+      baseUrl: origin,
+      responsesStatus: null,
+      chatStatus: null,
+      supportsResponses: null,
+      chatOnly: false,
+      error: "missing base URL",
+    };
+  }
+
+  async function statusFor(path) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetchImpl(`${origin}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: "{}",
+        signal: controller.signal,
+        redirect: "manual",
+      });
+      return response.status;
+    } catch (cause) {
+      return { error: cause?.name === "AbortError" ? "timeout" : String(cause?.message || cause) };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const [responsesRaw, chatRaw] = await Promise.all([
+    statusFor("/responses"),
+    statusFor("/chat/completions"),
+  ]);
+  const responsesStatus = typeof responsesRaw === "number" ? responsesRaw : null;
+  const chatStatus = typeof chatRaw === "number" ? chatRaw : null;
+  const responsesError = typeof responsesRaw === "object" ? responsesRaw.error : null;
+  const chatError = typeof chatRaw === "object" ? chatRaw.error : null;
+
+  let supportsResponses = null;
+  if (responsesStatus != null) supportsResponses = responsesStatus !== 404;
+  const chatOnly =
+    supportsResponses === false && chatStatus != null && chatStatus !== 404;
+
+  return {
+    baseUrl: origin,
+    responsesStatus,
+    chatStatus,
+    supportsResponses,
+    chatOnly,
+    error: responsesError || chatError || null,
+  };
+}
+
+/** Human-readable refusal when Codex would hit a chat-only / missing `/responses` gateway. */
+export function codexResponsesUnsupportedMessage(probe, { modelName } = {}) {
+  const where = probe?.baseUrl || "this data plane";
+  const model = modelName ? ` for "${modelName}"` : "";
+  const chatHint =
+    probe?.chatOnly || (probe?.chatStatus != null && probe.chatStatus !== 404)
+      ? ` This gateway answers /chat/completions (HTTP ${probe.chatStatus}) but not /responses` +
+        (probe?.responsesStatus != null ? ` (HTTP ${probe.responsesStatus})` : "") +
+        "."
+      : probe?.responsesStatus != null
+        ? ` Probe of ${where}/responses returned HTTP ${probe.responsesStatus}.`
+        : "";
+  return (
+    `Codex requires the OpenAI Responses API (/responses) on the data plane` +
+    `${model}.${chatHint} ` +
+    `Point Codex at an openai-format model whose gateway exposes /responses ` +
+    `(chat-only gateways will 404), or enable a /responses route on ${where}.`
+  );
+}
+
 /** Auth lines for a Codex provider: no KONG_AI_TOKEN export required. */
 function codexAuthLines(profile, token) {
   if (!token) return [];
