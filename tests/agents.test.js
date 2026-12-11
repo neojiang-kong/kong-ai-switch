@@ -24,8 +24,10 @@ import {
   applyCursorLocalEnv,
   setCursorUserEnv,
   buildClaudeDesktopProfile,
+  clearClaudeCodeGatewaySettings,
   detectInstall,
   describeAgent,
+  disconnectAgent,
   formatAgentsTable,
   probeCodexResponsesSupport,
   codexResponsesUnsupportedMessage,
@@ -116,6 +118,101 @@ test("Claude Code keeps the user's unrelated settings", async () => {
   assert.equal(written.theme, "dark");
   assert.equal(written.env.MY_VAR, "keep");
   assert.equal(written.env.ANTHROPIC_MODEL, "my-claude");
+});
+
+test("clearClaudeCodeGatewaySettings drops owned keys and modelPicker only", () => {
+  const before = {
+    theme: "dark",
+    modelPicker: { replaceBuiltInOptions: true, options: [{ model: "x", label: "X" }] },
+    env: {
+      MY_VAR: "keep",
+      ANTHROPIC_BASE_URL: "http://gw.example",
+      ANTHROPIC_AUTH_TOKEN: "kong-ai-gateway",
+      ANTHROPIC_CUSTOM_HEADERS: "apikey: secret",
+      ANTHROPIC_MODEL: "my-claude",
+      CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT: "1",
+      CLAUDE_CODE_GATEWAY_HINT_HEADERS: "1",
+      ANTHROPIC_DEFAULT_SONNET_MODEL: "alias",
+    },
+  };
+  const { settings, clearedKeys, modelPickerCleared, changed } =
+    clearClaudeCodeGatewaySettings(before);
+
+  assert.equal(changed, true);
+  assert.equal(modelPickerCleared, true);
+  assert.equal(settings.theme, "dark");
+  assert.equal(settings.modelPicker, undefined);
+  assert.equal(settings.env.MY_VAR, "keep");
+  assert.equal(settings.env.ANTHROPIC_BASE_URL, undefined);
+  assert.equal(settings.env.ANTHROPIC_AUTH_TOKEN, undefined);
+  assert.equal(settings.env.ANTHROPIC_CUSTOM_HEADERS, undefined);
+  assert.equal(settings.env.ANTHROPIC_MODEL, undefined);
+  assert.equal(settings.env.CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT, undefined);
+  assert.equal(settings.env.CLAUDE_CODE_GATEWAY_HINT_HEADERS, undefined);
+  assert.equal(settings.env.ANTHROPIC_DEFAULT_SONNET_MODEL, undefined);
+  assert.ok(clearedKeys.includes("ANTHROPIC_BASE_URL"));
+  assert.ok(clearedKeys.includes("ANTHROPIC_DEFAULT_SONNET_MODEL"));
+  assert.equal(before.env.ANTHROPIC_BASE_URL, "http://gw.example");
+});
+
+test("disconnectAgent clears Claude Code gateway keys and status", async () => {
+  const home = await scratchHome();
+  await applyToAgent("claude-code", anthropicProfile, {
+    home,
+    token: "gw-token",
+    attribution: {
+      enabled: true,
+      project: "demo",
+      hintHeaders: true,
+      headers: [],
+    },
+  });
+  const settingsPath = path.join(home, ".claude", "settings.json");
+  const mid = JSON.parse(await readFile(settingsPath, "utf8"));
+  mid.modelPicker = { replaceBuiltInOptions: true, options: [{ model: "my-claude", label: "Claude" }] };
+  mid.env.ANTHROPIC_DEFAULT_OPUS_MODEL = "my-claude";
+  await writeFile(settingsPath, JSON.stringify(mid, null, 2) + "\n", "utf8");
+
+  assert.equal((await agentStatus("claude-code", { home })).configured, true);
+
+  const result = await disconnectAgent("claude-code", { home });
+  assert.equal(result.cleared, true);
+  assert.equal(result.modelPickerCleared, true);
+  assert.ok(result.clearedKeys.includes("ANTHROPIC_BASE_URL"));
+  assert.ok(result.clearedKeys.includes("ANTHROPIC_MODEL"));
+  assert.ok(result.clearedKeys.includes("CLAUDE_CODE_GATEWAY_HINT_HEADERS"));
+
+  const after = JSON.parse(await readFile(settingsPath, "utf8"));
+  assert.equal(after.modelPicker, undefined);
+  assert.equal(after.env?.ANTHROPIC_BASE_URL, undefined);
+  assert.equal(after.env?.ANTHROPIC_AUTH_TOKEN, undefined);
+  assert.equal(after.env?.ANTHROPIC_MODEL, undefined);
+  assert.equal(after.env?.CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT, undefined);
+  assert.equal(after.env?.CLAUDE_CODE_GATEWAY_HINT_HEADERS, undefined);
+  assert.equal(after.env?.ANTHROPIC_DEFAULT_OPUS_MODEL, undefined);
+  assert.equal((await agentStatus("claude-code", { home })).configured, false);
+
+  await assert.rejects(() => disconnectAgent("codex", { home }), /claude-code/);
+});
+
+test("disconnect / clear CLI removes Switch-owned Claude Code keys", async () => {
+  const home = await scratchHome();
+  await applyToAgent("claude-code", anthropicProfile, { home, token: "gw-token" });
+
+  const disconnected = await runCli(["disconnect", "--agent", "claude-code", "--json"], home);
+  assert.equal(disconnected.code, 0, disconnected.stderr);
+  const payload = JSON.parse(disconnected.stdout);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.cleared, true);
+  assert.equal(payload.agent, "claude-code");
+
+  const status = await runCli(["status", "--json"], home);
+  assert.equal(status.code, 0, status.stderr);
+  assert.equal(JSON.parse(status.stdout).configured, false);
+
+  const alias = await runCli(["clear", "--json"], home);
+  assert.equal(alias.code, 0, alias.stderr);
+  assert.equal(JSON.parse(alias.stdout).cleared, false);
 });
 
 test("an agent refuses a model format it cannot call", async () => {

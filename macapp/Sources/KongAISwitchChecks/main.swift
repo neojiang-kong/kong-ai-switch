@@ -251,6 +251,25 @@ do {
 }
 
 do {
+    let result = try makeCLI(
+        StubRunner(
+            stdout: """
+            {"ok":true,"agent":"claude-code","file":"/Users/x/.claude/settings.json",
+             "existed":true,"cleared":true,
+             "clearedKeys":["ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL","ANTHROPIC_MODEL"],
+             "modelPickerCleared":true,"wrapperFile":"/Users/x/.kong-ai-switch/claude-attribution.sh",
+             "wrapperActive":false}
+            """)
+    ).disconnect(agent: "claude-code")
+    checkEqual("disconnect cleared", result.cleared, true)
+    checkEqual("disconnect agent", result.agent, "claude-code")
+    checkEqual("disconnect cleared keys", result.clearedKeys.count, 3)
+    checkEqual("disconnect modelPicker", result.modelPickerCleared, true)
+} catch {
+    check("disconnect decoding threw: \(error)", false)
+}
+
+do {
     let status = try makeCLI(
         StubRunner(
             stdout: """

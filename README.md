@@ -138,12 +138,25 @@ On macOS, tokens go to the login Keychain, so they stay out of your dotfiles and
 | `sync` | Pull the model catalogue for an environment |
 | `list` | Show switchable models for an agent. `--agent codex` to scope it, `--all` to include unusable ones, `--json` for scripting |
 | `use <model>` | Point an agent at a model. `--agent codex`, `--agent cursor`, or `--agent claude-code,codex` |
+| `disconnect` / `clear` | Clear Switch-owned Claude Code gateway keys so official Anthropic works again |
 | `model-picker publish\|show\|clear` | Fill Claude Code’s `/model` list from synced anthropic models (see below) |
 | `credential set-default\|set\|clear-default\|clear\|show` | Gateway API keys: one default for the environment, optional per-model overrides |
 | `status` | Show where Claude Code points, and which environment it came from |
 | `attribution set\|show\|clear` | Cost-attribution headers Claude Code or Codex (`--agent codex`) sends, per environment (see below) |
 
 Every model command takes `--env <name>` to act on one environment without changing the active one.
+
+## Official Claude (disconnect gateway)
+
+To flip Claude Code off Kong AI Gateway and back to **official Anthropic / Claude** (OAuth or subscription), clear only the keys this tool owns:
+
+```bash
+kong-ai-switch disconnect
+# alias: kong-ai-switch clear
+# or in the app: select Claude Code → Official Claude
+```
+
+That removes `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_CUSTOM_HEADERS`, `ANTHROPIC_MODEL`, gateway hint / unknown-model enforcement keys, a Switch-published `modelPicker`, leftover CUSTOM_/DEFAULT_ picker aliases, and neutralises a Switch-installed attribution wrapper. Unrelated settings and env vars stay. Quit and reopen Claude Code afterward.
 
 ## Claude Code `/model` picker
 

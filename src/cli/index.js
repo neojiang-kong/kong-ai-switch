@@ -66,6 +66,7 @@ import {
   claudeCredentialHeader,
   detectInstall,
   describeAgent,
+  disconnectAgent,
   formatAgentsTable,
   notSwitchableMessage,
   probeCodexResponsesSupport,
@@ -127,6 +128,9 @@ Models:
   kong-ai-switch credential show [--env <name>]          default + overrides summary
   kong-ai-switch agents                                 which agents are installed, and where they point
   kong-ai-switch status
+  kong-ai-switch disconnect [--agent claude-code] [--json]
+                       clear Switch-owned gateway keys so Claude Code uses official Anthropic
+  kong-ai-switch clear  alias for disconnect
 
 Cost attribution (Claude Code or Codex, stored per environment and agent):
   kong-ai-switch attribution set [--agent claude-code|codex] [--env <name>]
@@ -1979,6 +1983,57 @@ async function cmdStatus(flags = {}) {
   }
 }
 
+/**
+ * Clear Switch-owned Claude Code gateway settings so official Anthropic works again.
+ * Primary name is `disconnect`; `clear` is an alias.
+ */
+async function cmdDisconnect(flags = {}) {
+  const raw = flags.agent;
+  const agentId =
+    raw === undefined || raw === true ? "claude-code" : String(raw).split(",")[0].trim();
+  if (!agentId) {
+    throw new UserError("Usage: kong-ai-switch disconnect [--agent claude-code]");
+  }
+
+  let result;
+  try {
+    result = await disconnectAgent(agentId);
+  } catch (cause) {
+    throw new UserError(cause.message);
+  }
+
+  if (flags.json) {
+    emitJson({ ok: true, ...result });
+    return;
+  }
+
+  if (!result.existed) {
+    process.stdout.write(
+      `Claude Code has no settings file yet (${result.file}). Nothing to disconnect.\n`,
+    );
+    return;
+  }
+
+  if (!result.cleared) {
+    process.stdout.write(
+      `Claude Code was not pointed at a Kong gateway (${result.file}).\n`,
+    );
+  } else {
+    process.stdout.write(
+      `Disconnected Claude Code from Kong AI Gateway (${result.file}).\n`,
+    );
+    if (result.clearedKeys.length) {
+      process.stdout.write(`Cleared env: ${result.clearedKeys.join(", ")}\n`);
+    }
+    if (result.modelPickerCleared) {
+      process.stdout.write("Cleared published modelPicker.\n");
+    }
+  }
+  process.stdout.write(
+    "Quit and reopen Claude Code so it picks up official Anthropic credentials.\n",
+  );
+}
+
 async function cmdEnv(positional, flags) {
   const [sub, ...rest] = positional;
   switch (sub) {
@@ -2046,6 +2101,10 @@ async function main() {
         return 0;
       case "status":
         await cmdStatus(flags);
+        return 0;
+      case "disconnect":
+      case "clear":
+        await cmdDisconnect(flags);
         return 0;
       default:
         process.stderr.write(`Unknown command "${command}".\n\n${USAGE}`);

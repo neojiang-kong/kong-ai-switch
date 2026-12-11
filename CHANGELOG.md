@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.18
+
+### Features
+- **Official Claude (disconnect).** `kong-ai-switch disconnect` (alias `clear`) clears Switch-owned Claude Code gateway keys, published `modelPicker`, and the attribution wrapper so Claude Code can use official Anthropic again. Menu bar: select Claude Code → **Official Claude**.
+
 ## 0.2.17
 
 ### Fixes

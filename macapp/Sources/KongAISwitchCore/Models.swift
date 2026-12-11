@@ -311,6 +311,19 @@ public struct StatusResult: Codable, Sendable {
     public let gateway: String?
 }
 
+/// Result of clearing Switch-owned Claude Code gateway keys (`disconnect`).
+public struct DisconnectResult: Codable, Sendable {
+    public let ok: Bool
+    public let agent: String
+    public let file: String
+    public let existed: Bool
+    public let cleared: Bool
+    public let clearedKeys: [String]
+    public let modelPickerCleared: Bool
+    public let wrapperFile: String?
+    public let wrapperActive: Bool?
+}
+
 /// A coding agent the menu can show. Switchable agents can be pointed at a
 /// Kong AI Gateway. Hermes and OpenClaw are detected only.
 public struct Agent: Codable, Identifiable, Hashable, Sendable {

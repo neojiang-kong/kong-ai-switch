@@ -292,6 +292,21 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Clear Switch-owned Claude Code keys so the CLI uses official Anthropic again.
+    func disconnectOfficialClaude() {
+        perform("Disconnecting") { cli in
+            try cli.disconnect(agent: "claude-code")
+        } then: { result in
+            if result.cleared {
+                self.toast =
+                    "Claude Code disconnected from Kong. Quit and reopen Claude Code for official Anthropic."
+            } else {
+                self.toast = "Claude Code was not pointed at a Kong gateway."
+            }
+            self.refresh()
+        }
+    }
+
     /// Effective Desktop credential mode for the current switch.
     var effectiveDesktopCredentialMode: DesktopCredentialMode {
         credentialDesktopMode ?? desktopPrefs.credentialMode

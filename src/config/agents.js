@@ -35,6 +35,10 @@ import {
   usesAutoGit,
 } from "./attribution.js";
 import { detectAgentInstall } from "./install.js";
+import {
+  clearModelPicker,
+  CONFLICTING_MODEL_PICKER_ENV_KEYS,
+} from "./modelPicker.js";
 import { ensureCodexResponsesShim } from "../proxy/shimControl.js";
 
 /** Local Claude Desktop 3P configLibrary root for this OS. */
@@ -1697,6 +1701,95 @@ export async function applyToAgent(
   }
 
   throw new Error(`Agent "${agentId}" has no writer.`);
+}
+
+/**
+ * Strip Switch-owned Claude Code gateway keys and a published `modelPicker`.
+ * Leaves unrelated settings and user env vars alone.
+ *
+ * @returns {{ settings: object, clearedKeys: string[], modelPickerCleared: boolean, changed: boolean }}
+ */
+export function clearClaudeCodeGatewaySettings(settings, { ownedKeys } = {}) {
+  const keys = ownedKeys ?? AGENTS["claude-code"].ownedKeys;
+  const source = settings ?? {};
+  const envBefore = source.env && typeof source.env === "object" ? source.env : {};
+  const clearedKeys = [];
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(envBefore, key)) clearedKeys.push(key);
+  }
+  for (const key of CONFLICTING_MODEL_PICKER_ENV_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(envBefore, key)) clearedKeys.push(key);
+  }
+  const modelPickerCleared = Boolean(source.modelPicker);
+
+  const next = clearModelPicker(source);
+  const env = { ...(next.env ?? {}) };
+  for (const key of keys) delete env[key];
+  if (Object.keys(env).length === 0) delete next.env;
+  else next.env = env;
+
+  return {
+    settings: next,
+    clearedKeys: [...new Set(clearedKeys)].sort(),
+    modelPickerCleared,
+    changed: modelPickerCleared || clearedKeys.length > 0,
+  };
+}
+
+/**
+ * Point Claude Code back at official Anthropic by clearing Switch-owned keys.
+ *
+ * v1 supports `--agent claude-code` only. Does not invent named profiles or
+ * restore a full pre-Switch snapshot — clearing owned keys is enough for
+ * Claude Code's own OAuth / subscription path.
+ */
+export async function disconnectAgent(agentId = "claude-code", { home = homedir() } = {}) {
+  const id = agentId || "claude-code";
+  if (id !== "claude-code") {
+    throw new Error(
+      `disconnect currently supports only --agent claude-code (got "${id}").`,
+    );
+  }
+  const agent = getAgent(id);
+  const file = agent.configPath(home);
+  const { settings, existed } = await readJsonSettings(file);
+
+  if (!existed) {
+    return {
+      agent: agent.id,
+      file,
+      existed: false,
+      cleared: false,
+      clearedKeys: [],
+      modelPickerCleared: false,
+      wrapperFile: attributionWrapperPath(home, id),
+      wrapperActive: false,
+    };
+  }
+
+  const { settings: next, clearedKeys, modelPickerCleared, changed } =
+    clearClaudeCodeGatewaySettings(settings);
+
+  if (changed) {
+    await writeAtomic(file, JSON.stringify(next, null, 2) + "\n");
+  }
+
+  // Neutralise a Switch-installed attribution wrapper when one exists.
+  const wrapper = await writeAttributionWrapper(
+    { enabled: false },
+    { home, agentId: id },
+  );
+
+  return {
+    agent: agent.id,
+    file,
+    existed: true,
+    cleared: changed,
+    clearedKeys,
+    modelPickerCleared,
+    wrapperFile: wrapper.file,
+    wrapperActive: wrapper.active,
+  };
 }
 
 /** Read back which model an agent is currently pointed at. */

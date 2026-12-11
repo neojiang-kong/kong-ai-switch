@@ -310,6 +310,11 @@ public struct KongCLI: Sendable {
         return try run(args, as: ModelPickerPublishResult.self)
     }
 
+    /// Clear Switch-owned Claude Code gateway keys so official Anthropic works again.
+    public func disconnect(agent: String = "claude-code") throws -> DisconnectResult {
+        try run(["disconnect", "--agent", agent], as: DisconnectResult.self)
+    }
+
     /// Point one or more agents at a model.
     public func use(
         model: String,

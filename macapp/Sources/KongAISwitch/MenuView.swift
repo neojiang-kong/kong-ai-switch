@@ -618,6 +618,11 @@ struct MenuView: View {
                         .help(
                             "Write synced Claude-reachable models into Claude Code's /model picker (shared base URL only)"
                         )
+                    Button("Official Claude") { state.disconnectOfficialClaude() }
+                        .disabled(state.busy != nil)
+                        .help(
+                            "Clear Kong gateway settings so Claude Code uses official Anthropic again"
+                        )
                 } else if state.selectedAgentId == "codex" {
                     Text("Codex: pick a model above (Publish /model is Claude Code only)")
                         .font(.system(size: 10))
