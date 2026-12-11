@@ -2,7 +2,8 @@
  * Local state for kong-ai-switch, kept in ~/.kong-ai-switch/.
  *
  * Holds the model catalogue synced from Kong so `list` and `use` work
- * offline, plus which profile was last applied.
+ * offline, which model was last applied in each environment, and the
+ * routing profile last chosen for each agent (`agents[id].activeProfile`).
  *
  * Catalogues are stored per environment. An SE who syncs a customer org
  * should not lose the models already pulled for their own org, so each
@@ -103,6 +104,30 @@ export function putEnvironmentState(state, envName, entry) {
       [envName]: { ...EMPTY_ENTRY, ...entry },
     },
   };
+}
+
+/**
+ * Remember which routing profile an agent is on.
+ *
+ * `activeProfile` is `"official"` or `{ env, model }`. Model names may
+ * contain slashes, so the object form is what gets stored; `<env>/<model>`
+ * is only the command-line id (split on the first slash).
+ */
+export function putActiveProfile(state, agentId, activeProfile) {
+  const id = String(agentId ?? "").trim();
+  if (!id) throw new Error("An agent id is required.");
+  const agents = { ...(state?.agents ?? {}) };
+  agents[id] = { ...(agents[id] ?? {}), activeProfile };
+  return {
+    ...(state ?? {}),
+    version: STATE_VERSION,
+    agents,
+  };
+}
+
+/** Raw pointer last stored for an agent, or null when none has been chosen. */
+export function activeProfileOf(state, agentId) {
+  return state?.agents?.[agentId]?.activeProfile ?? null;
 }
 
 /** Drop a cached catalogue, used when an environment is deleted. */

@@ -126,6 +126,9 @@ final class AppState: ObservableObject {
     var menuBarLabel: String {
         if cliMissing { return "Kong (setup)" }
         // Follow the selected agent so the bar matches what the panel shows.
+        if selectedAgentId == "claude-code", let agent = selectedAgent, !agent.configured {
+            return "Official"
+        }
         let model = selectedAgent?.configured == true ? selectedAgent?.model : status?.model
         guard let model, !model.isEmpty else { return "Kong" }
         // Long Kong model names would crowd the bar; trim with an ellipsis.
@@ -292,17 +295,24 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Clear Switch-owned Claude Code keys so the CLI uses official Anthropic again.
-    func disconnectOfficialClaude() {
-        perform("Disconnecting") { cli in
-            try cli.disconnect(agent: "claude-code")
+    /// Official Claude is the routing profile with no gateway.
+    var isOfficialClaudeActive: Bool {
+        guard selectedAgentId == "claude-code", let agent = selectedAgent else { return false }
+        return !agent.configured
+    }
+
+    /// Switch Claude Code to the Official Claude profile.
+    func useOfficialProfile() {
+        perform("Switching") { cli in
+            try cli.useOfficialProfile()
         } then: { result in
-            if result.cleared {
-                self.toast =
-                    "Claude Code disconnected from Kong. Quit and reopen Claude Code for official Anthropic."
-            } else {
-                self.toast = "Claude Code was not pointed at a Kong gateway."
+            var toast = result.cleared
+                ? "Official Claude is active. Quit and reopen Claude Code."
+                : "Official Claude is already active."
+            if let warning = result.harnessesWarning, !warning.isEmpty {
+                toast += " \(warning)"
             }
+            self.toast = toast
             self.refresh()
         }
     }
@@ -545,7 +555,7 @@ final class AppState: ObservableObject {
                     self.credentialDesktopMode = nil
                     self.toast = self.switchToast(
                         displayName: result.displayName, agentId: agentId, agentName: agentName,
-                        attribution: result.attribution)
+                        attribution: result.attribution, harnessesWarning: result.harnessesWarning)
                     self.refresh()
                 }
             } catch {
@@ -826,20 +836,25 @@ final class AppState: ObservableObject {
     /// Toast copy after a successful switch — Copilot needs a sourced env file.
     private func switchToast(
         displayName: String, agentId: String, agentName: String,
-        attribution: SwitchAttribution? = nil
+        attribution: SwitchAttribution? = nil,
+        harnessesWarning: String? = nil
     ) -> String {
+        var text: String
         if agentId == "github-copilot" {
-            return "Now using \(displayName). In a terminal: source ~/.copilot/kong-ai-switch.env && copilot"
-        }
-        if agentId == "cursor" {
-            return "Now using \(displayName). Quit Cursor Private Inference completely and open it again."
-        }
-        var text = "Now using \(displayName). Restart \(agentName)."
-        if let attribution, attribution.enabled {
-            text += " Cost attribution on."
-            if attribution.needsWrapper {
-                text += " Git values need the source line from Attribution… in ~/.zshrc."
+            text = "Now using \(displayName). In a terminal: source ~/.copilot/kong-ai-switch.env && copilot"
+        } else if agentId == "cursor" {
+            text = "Now using \(displayName). Quit Cursor Private Inference completely and open it again."
+        } else {
+            text = "Now using \(displayName). Restart \(agentName)."
+            if let attribution, attribution.enabled {
+                text += " Cost attribution on."
+                if attribution.needsWrapper {
+                    text += " Git values need the source line from Attribution… in ~/.zshrc."
+                }
             }
+        }
+        if let harnessesWarning, !harnessesWarning.isEmpty {
+            text += " \(harnessesWarning)"
         }
         return text
     }
@@ -849,6 +864,9 @@ final class AppState: ObservableObject {
     /// Compare against that agent's own status (not Claude Code's `active`
     /// flag from `list`). Normalize trailing slashes so gateway URLs match.
     func isModelActive(_ model: ModelProfile) -> Bool {
+        if selectedAgentId == "claude-code", isOfficialClaudeActive {
+            return false
+        }
         guard let agent = selectedAgent, agent.configured else {
             return model.active ?? false
         }

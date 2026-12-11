@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.19
+
+### Features
+- **Named profiles (Claude Code routing modes).** `kong-ai-switch profile list` and `profile use official` (alias `anthropic`) or `profile use <env>/<model>`. `official` clears Switch-owned gateway keys so Claude's own OAuth or subscription wins. A Kong profile re-runs `use`. `use` records the profile it applied. The active profile is `agents["claude-code"].activeProfile` in `~/.kong-ai-switch/state.json`. The `disconnect` and `clear` commands from 0.2.18 are removed; Official Claude is only a profile.
+- **Menu bar.** With Claude Code selected, **Official Claude** is a radio next to the Kong models. The checkmark is the active profile.
+- **kong-harnesses.** If that tool is installed, switching warns and continues. Both rewrite Claude Code settings; the last switch wins. This is not a Harnesses IdP or fleet.
+
 ## 0.2.18
 
 ### Features

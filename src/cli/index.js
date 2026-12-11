@@ -21,6 +21,8 @@ import {
   environmentState,
   putEnvironmentState,
   dropEnvironmentState,
+  putActiveProfile,
+  activeProfileOf,
 } from "../config/store.js";
 import {
   readConfig,
@@ -66,7 +68,7 @@ import {
   claudeCredentialHeader,
   detectInstall,
   describeAgent,
-  disconnectAgent,
+  applyOfficialClaude,
   formatAgentsTable,
   notSwitchableMessage,
   probeCodexResponsesSupport,
@@ -86,6 +88,19 @@ import {
   readAgentAttribution,
   validateHeaderName,
 } from "../config/attribution.js";
+import {
+  PROFILE_AGENT,
+  HARNESSES_WARNING,
+  activeProfilePayload,
+  buildProfileRows,
+  detectKongHarnesses,
+  effectiveProfileId,
+  formatProfileList,
+  modelSelector,
+  parseProfileRef,
+  toPublicProfile,
+  withActiveFlag,
+} from "../config/profiles.js";
 
 const USAGE = `kong-ai-switch — switch Claude Code between Kong AI Gateway models
 
@@ -128,9 +143,10 @@ Models:
   kong-ai-switch credential show [--env <name>]          default + overrides summary
   kong-ai-switch agents                                 which agents are installed, and where they point
   kong-ai-switch status
-  kong-ai-switch disconnect [--agent claude-code] [--json]
-                       clear Switch-owned gateway keys so Claude Code uses official Anthropic
-  kong-ai-switch clear  alias for disconnect
+  kong-ai-switch profile list [--json]
+                       Claude Code routing modes: official, or <env>/<model>
+  kong-ai-switch profile use official|anthropic|<env>/<model> [--json]
+                       activate a routing profile (not a settings snapshot)
 
 Cost attribution (Claude Code or Codex, stored per environment and agent):
   kong-ai-switch attribution set [--agent claude-code|codex] [--env <name>]
@@ -150,6 +166,11 @@ Cost attribution (Claude Code or Codex, stored per environment and agent):
 
 Every model command takes --env to act on one environment without changing
 the active one.
+
+Profiles are Claude Code routing modes: "official" (no gateway) or
+"<env>/<model>" (a Kong model). They are not saved settings snapshots and
+not a Kong Harnesses fleet. "use" records the Kong profile it just applied.
+If kong-harnesses is installed, switching warns and continues.
 
 Environment variables (override the active environment):
   KONNECT_TOKEN       Konnect personal access token
@@ -1797,12 +1818,38 @@ async function cmdUse(positional, flags) {
     process.stderr.write(`Warning: ${profile.openaiReasoningWarning}\n`);
   }
 
-  await writeState(putEnvironmentState(state, env.name, { ...entry, current: profile.id }));
-
   const attributionInfos = ATTRIBUTION_AGENT_IDS.filter((id) => applied.some((a) => a.agent === id)).map(
     (id) => describeAttribution(readAgentAttribution(env.attribution, id), { agent: id }),
   );
   const attributionInfo = attributionInfos[0] ?? null;
+
+  // Claude Code profiles are routing modes. Recording happens only when this
+  // switch actually rewrote Claude Code, so a Codex-only `use` leaves it.
+  const claudeApplied = applied.some((a) => a.agent === "claude-code");
+  const selector = claudeApplied ? modelSelector(entry.profiles, profile) : null;
+  const activeProfile = selector
+    ? {
+        id: `${env.name}/${selector}`,
+        kind: "kong",
+        label: profile.displayName,
+        alias: null,
+        env: env.name,
+        model: selector,
+        gateway: profile.gatewayName ?? null,
+        baseUrl: profile.baseUrl ?? null,
+      }
+    : null;
+  let nextState = putEnvironmentState(state, env.name, { ...entry, current: profile.id });
+  if (activeProfile) {
+    nextState = putActiveProfile(nextState, PROFILE_AGENT, {
+      env: env.name,
+      model: selector,
+    });
+  }
+  await writeState(nextState);
+  const harnessesWarning =
+    claudeApplied && (await detectKongHarnesses()).detected ? HARNESSES_WARNING : null;
+  if (harnessesWarning) process.stderr.write(`Warning: ${harnessesWarning}\n`);
 
   if (flags.json) {
     emitJson({
@@ -1816,6 +1863,8 @@ async function cmdUse(positional, flags) {
       settingsFile: result.file,
       created: result.created,
       agents: applied,
+      ...(activeProfile ? { activeProfile } : {}),
+      ...(harnessesWarning ? { harnessesWarning } : {}),
       attribution: attributionInfo
         ? {
             agent: attributionInfo.agent,
@@ -1834,6 +1883,7 @@ async function cmdUse(positional, flags) {
   const names = applied.map((a) => getAgent(a.agent).name).join(", ");
   process.stdout.write(`Switched ${names} to "${profile.displayName}".\n`);
   process.stdout.write(`  environment  ${env.name}\n`);
+  if (activeProfile) process.stdout.write(`  profile      ${activeProfile.id}\n`);
   process.stdout.write(`  gateway      ${profile.gatewayName}\n`);
   process.stdout.write(`  base URL     ${profile.baseUrl}\n`);
   process.stdout.write(`  model        ${profile.clientModelId}\n`);
@@ -1935,13 +1985,28 @@ async function cmdAgents(flags = {}) {
   process.stdout.write(formatAgentsTable(rows));
 }
 
+/** Official plus cached Kong profiles, with the one Claude Code is actually on. */
+async function claudeProfileView() {
+  const config = await readConfig();
+  const state = await readState();
+  const claudeStatus = await agentStatus(PROFILE_AGENT);
+  const rows = buildProfileRows(config, state);
+  const activeId = effectiveProfileId({
+    stored: activeProfileOf(state, PROFILE_AGENT),
+    claudeStatus,
+    rows,
+  });
+  const marked = withActiveFlag(rows, activeId);
+  return { state, marked, activeProfile: activeProfilePayload(marked) };
+}
+
 async function cmdStatus(flags = {}) {
   const active = await currentTarget();
+  const { state, activeProfile } = await claudeProfileView();
 
   // Find which environment this came from, since settings.json does not say.
   let origin = null;
   if (active) {
-    const state = await readState();
     for (const [envName, entry] of Object.entries(state.environments ?? {})) {
       const match = (entry.profiles ?? []).find(
         (p) => p.baseUrl === active.baseUrl && p.clientModelId === active.model,
@@ -1963,18 +2028,21 @@ async function cmdStatus(flags = {}) {
       hasToken: active?.hasToken ?? false,
       environment: origin?.environment ?? null,
       gateway: origin?.gateway ?? null,
+      activeProfile,
     });
     return;
   }
 
   if (!active) {
     process.stdout.write(`Claude Code is not pointed at a gateway.\n(${claudeSettingsPath()})\n`);
+    if (activeProfile) process.stdout.write(`profile   ${activeProfile.id}\n`);
     return;
   }
 
   process.stdout.write(`base URL  ${active.baseUrl ?? "(unset)"}\n`);
   process.stdout.write(`model     ${active.model ?? "(unset)"}\n`);
   process.stdout.write(`token     ${active.hasToken ? "set" : "not set"}\n`);
+  if (activeProfile) process.stdout.write(`profile   ${activeProfile.id}\n`);
   if (origin) {
     process.stdout.write(`gateway   ${origin.gateway}\n`);
     process.stdout.write(`from      environment "${origin.environment}"\n`);
@@ -1983,44 +2051,75 @@ async function cmdStatus(flags = {}) {
   }
 }
 
-/**
- * Clear Switch-owned Claude Code gateway settings so official Anthropic works again.
- * Primary name is `disconnect`; `clear` is an alias.
- */
-async function cmdDisconnect(flags = {}) {
+/** v1 profiles are Claude Code only. Codex and Cursor stay on `use`. */
+function assertClaudeProfileAgent(flags) {
   const raw = flags.agent;
-  const agentId =
-    raw === undefined || raw === true ? "claude-code" : String(raw).split(",")[0].trim();
+  if (raw === undefined || raw === true) return PROFILE_AGENT;
+  const agentId = String(raw).split(",")[0].trim();
   if (!agentId) {
-    throw new UserError("Usage: kong-ai-switch disconnect [--agent claude-code]");
+    throw new UserError("Usage: kong-ai-switch profile use official|<env>/<model>");
   }
+  if (agentId !== PROFILE_AGENT) {
+    throw new UserError(
+      `Named profiles in v1 are Claude Code routing modes only (got "${agentId}"). ` +
+        "Codex and Cursor do not have an official profile yet.",
+    );
+  }
+  return agentId;
+}
+
+/**
+ * Activate the official profile: clear Switch-owned keys and record it.
+ * There is no separate disconnect command.
+ */
+async function activateOfficial(flags = {}) {
+  assertClaudeProfileAgent(flags);
 
   let result;
   try {
-    result = await disconnectAgent(agentId);
+    result = await applyOfficialClaude(PROFILE_AGENT);
   } catch (cause) {
     throw new UserError(cause.message);
   }
 
+  const state = await readState();
+  await writeState(putActiveProfile(state, PROFILE_AGENT, "official"));
+
+  const harnessesWarning = (await detectKongHarnesses()).detected ? HARNESSES_WARNING : null;
+  if (harnessesWarning) process.stderr.write(`Warning: ${harnessesWarning}\n`);
+
+  const activeProfile = {
+    id: "official",
+    kind: "official",
+    label: "Official Claude",
+    alias: "anthropic",
+    env: null,
+    model: null,
+    gateway: null,
+    baseUrl: null,
+  };
+
   if (flags.json) {
-    emitJson({ ok: true, ...result });
+    emitJson({
+      ok: true,
+      ...result,
+      activeProfile,
+      ...(harnessesWarning ? { harnessesWarning } : {}),
+    });
     return;
   }
 
   if (!result.existed) {
     process.stdout.write(
-      `Claude Code has no settings file yet (${result.file}). Nothing to disconnect.\n`,
+      `Claude Code has no settings file yet (${result.file}).\n`,
     );
-    return;
-  }
-
-  if (!result.cleared) {
+  } else if (!result.cleared) {
     process.stdout.write(
-      `Claude Code was not pointed at a Kong gateway (${result.file}).\n`,
+      `Claude Code is already on Official Claude (${result.file}).\n`,
     );
   } else {
     process.stdout.write(
-      `Disconnected Claude Code from Kong AI Gateway (${result.file}).\n`,
+      `Switched Claude Code to Official Claude (${result.file}).\n`,
     );
     if (result.clearedKeys.length) {
       process.stdout.write(`Cleared env: ${result.clearedKeys.join(", ")}\n`);
@@ -2029,9 +2128,62 @@ async function cmdDisconnect(flags = {}) {
       process.stdout.write("Cleared published modelPicker.\n");
     }
   }
+  process.stdout.write("Active profile: official (Official Claude).\n");
   process.stdout.write(
     "Quit and reopen Claude Code so it picks up official Anthropic credentials.\n",
   );
+}
+
+async function cmdProfileList(flags = {}) {
+  assertClaudeProfileAgent(flags);
+  const { marked } = await claudeProfileView();
+  const harnessesWarning = (await detectKongHarnesses()).detected ? HARNESSES_WARNING : null;
+  if (harnessesWarning) process.stderr.write(`Warning: ${harnessesWarning}\n`);
+
+  if (flags.json) {
+    emitJson({
+      ok: true,
+      agent: PROFILE_AGENT,
+      activeProfile: activeProfilePayload(marked),
+      profiles: marked.map((row) => toPublicProfile(row)),
+      ...(harnessesWarning ? { harnessesWarning } : {}),
+    });
+    return;
+  }
+  process.stdout.write(formatProfileList(marked));
+}
+
+async function cmdProfileUse(positional, flags) {
+  assertClaudeProfileAgent(flags);
+  const raw = positional[0];
+  if (!raw) {
+    throw new UserError("Usage: kong-ai-switch profile use official|<env>/<model>");
+  }
+  const { ref, error } = parseProfileRef(raw);
+  if (error) throw new UserError(error);
+  if (ref.kind === "official") return activateOfficial(flags);
+
+  if (typeof flags.env === "string" && flags.env !== ref.env) {
+    throw new UserError(
+      `Profile "${ref.id}" is in environment "${ref.env}", not "${flags.env}".`,
+    );
+  }
+  return cmdUse([ref.model], { ...flags, env: ref.env, agent: PROFILE_AGENT });
+}
+
+async function cmdProfile(positional, flags) {
+  const [sub, ...rest] = positional;
+  switch (sub) {
+    case "list":
+    case undefined:
+      return cmdProfileList(flags);
+    case "use":
+      return cmdProfileUse(rest, flags);
+    default:
+      throw new UserError(
+        `Unknown "profile" subcommand "${sub}". Try: list, use.`,
+      );
+  }
 }
 
 async function cmdEnv(positional, flags) {
@@ -2102,9 +2254,8 @@ async function main() {
       case "status":
         await cmdStatus(flags);
         return 0;
-      case "disconnect":
-      case "clear":
-        await cmdDisconnect(flags);
+      case "profile":
+        await cmdProfile(positional, flags);
         return 0;
       default:
         process.stderr.write(`Unknown command "${command}".\n\n${USAGE}`);

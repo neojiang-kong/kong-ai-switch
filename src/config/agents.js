@@ -1737,17 +1737,18 @@ export function clearClaudeCodeGatewaySettings(settings, { ownedKeys } = {}) {
 }
 
 /**
- * Point Claude Code back at official Anthropic by clearing Switch-owned keys.
+ * Apply the official Claude profile by clearing Switch-owned keys.
  *
- * v1 supports `--agent claude-code` only. Does not invent named profiles or
- * restore a full pre-Switch snapshot — clearing owned keys is enough for
- * Claude Code's own OAuth / subscription path.
+ * v1 is Claude Code only. This does not restore a full pre-Switch snapshot —
+ * clearing owned keys is enough for Claude Code's own OAuth / subscription
+ * path. The CLI records the routing profile separately; this function only
+ * edits Claude Code's settings.
  */
-export async function disconnectAgent(agentId = "claude-code", { home = homedir() } = {}) {
+export async function applyOfficialClaude(agentId = "claude-code", { home = homedir() } = {}) {
   const id = agentId || "claude-code";
   if (id !== "claude-code") {
     throw new Error(
-      `disconnect currently supports only --agent claude-code (got "${id}").`,
+      `Official Claude is a Claude Code profile only (got "${id}").`,
     );
   }
   const agent = getAgent(id);

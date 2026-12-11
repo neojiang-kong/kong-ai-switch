@@ -16,6 +16,8 @@ import {
   environmentState,
   putEnvironmentState,
   dropEnvironmentState,
+  putActiveProfile,
+  activeProfileOf,
   resolveProfile,
 } from "../src/config/store.js";
 
@@ -124,4 +126,19 @@ test("resolveProfile accepts a fully qualified id", () => {
   ];
   const { profile: found } = resolveProfile(profiles, "g2:shared");
   assert.equal(found.gatewayName, "GW2");
+});
+
+test("an agent routing profile survives a catalogue update", async () => {
+  let state = putActiveProfile({ version: 2, environments: {} }, "claude-code", "official");
+  state = putEnvironmentState(state, "mine", { profiles: [profile("a")], syncedAt: "t1" });
+  state = putActiveProfile(state, "claude-code", { env: "mine", model: "a" });
+  const file = await scratchFile();
+  await writeState(state, file);
+
+  const loaded = await readState(file);
+  assert.deepEqual(activeProfileOf(loaded, "claude-code"), { env: "mine", model: "a" });
+  assert.deepEqual(environmentState(loaded, "mine").profiles.map((p) => p.name), ["a"]);
+
+  const updated = putEnvironmentState(loaded, "mine", { profiles: [profile("b")], syncedAt: "t2" });
+  assert.deepEqual(activeProfileOf(updated, "claude-code"), { env: "mine", model: "a" });
 });

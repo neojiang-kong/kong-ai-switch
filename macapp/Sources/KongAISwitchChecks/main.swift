@@ -260,13 +260,13 @@ do {
              "modelPickerCleared":true,"wrapperFile":"/Users/x/.kong-ai-switch/claude-attribution.sh",
              "wrapperActive":false}
             """)
-    ).disconnect(agent: "claude-code")
-    checkEqual("disconnect cleared", result.cleared, true)
-    checkEqual("disconnect agent", result.agent, "claude-code")
-    checkEqual("disconnect cleared keys", result.clearedKeys.count, 3)
-    checkEqual("disconnect modelPicker", result.modelPickerCleared, true)
+    ).useOfficialProfile()
+    checkEqual("official profile cleared keys", result.cleared, true)
+    checkEqual("official profile agent", result.agent, "claude-code")
+    checkEqual("official profile cleared key count", result.clearedKeys.count, 3)
+    checkEqual("official profile modelPicker", result.modelPickerCleared, true)
 } catch {
-    check("disconnect decoding threw: \(error)", false)
+    check("official profile decoding threw: \(error)", false)
 }
 
 do {

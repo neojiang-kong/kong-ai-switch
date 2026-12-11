@@ -286,6 +286,8 @@ public struct SwitchResult: Codable, Sendable {
     public let created: Bool
     /// Present when Claude Code or Codex was switched; nil for other agents.
     public let attribution: SwitchAttribution?
+    /// Set when kong-harnesses is also installed. The switch still succeeds.
+    public let harnessesWarning: String?
 }
 
 /// What a Claude Code or Codex switch did with the environment's cost attribution.
@@ -311,8 +313,8 @@ public struct StatusResult: Codable, Sendable {
     public let gateway: String?
 }
 
-/// Result of clearing Switch-owned Claude Code gateway keys (`disconnect`).
-public struct DisconnectResult: Codable, Sendable {
+/// Result of `profile use official`. Switch-owned Claude Code keys are cleared.
+public struct OfficialProfileResult: Codable, Sendable {
     public let ok: Bool
     public let agent: String
     public let file: String
@@ -322,6 +324,8 @@ public struct DisconnectResult: Codable, Sendable {
     public let modelPickerCleared: Bool
     public let wrapperFile: String?
     public let wrapperActive: Bool?
+    /// Set when kong-harnesses is also installed. The profile switch still succeeds.
+    public let harnessesWarning: String?
 }
 
 /// A coding agent the menu can show. Switchable agents can be pointed at a

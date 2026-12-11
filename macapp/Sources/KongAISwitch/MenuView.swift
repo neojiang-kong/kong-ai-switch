@@ -254,7 +254,14 @@ struct MenuView: View {
         }
         let scoped = state.modelsForGateway
         let reachable = scoped.filter { $0.matches(agentFormats: agent.formats) }.count
-        let where_ = agent.configured ? (agent.model ?? "configured") : "not set"
+        let where_: String
+        if agent.configured {
+            where_ = agent.model ?? "configured"
+        } else if agent.id == "claude-code" {
+            where_ = "Official Claude"
+        } else {
+            where_ = "not set"
+        }
         guard !scoped.isEmpty else { return where_ }
         return "\(where_) · \(reachable) model\(reachable == 1 ? "" : "s")"
     }
@@ -303,6 +310,7 @@ struct MenuView: View {
     private func agentSubtitleMuted(_ agent: Agent) -> Bool {
         if !agent.switchable { return !agent.installed }
         if !agent.installed { return true }
+        if agent.id == "claude-code" && !agent.configured { return false }
         return !agent.configured
     }
 
@@ -352,6 +360,10 @@ struct MenuView: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
+
+            if state.selectedAgentId == "claude-code" {
+                officialClaudeRow
+            }
 
             if let error = state.errorMessage {
                 Text(error)
@@ -492,6 +504,38 @@ struct MenuView: View {
         }
     }
 
+    /// Radio peer of the Kong models. Checkmark means this profile is active.
+    private var officialClaudeRow: some View {
+        let selected = state.isOfficialClaudeActive
+        return HStack(spacing: 10) {
+            Button {
+                state.useOfficialProfile()
+            } label: {
+                HStack(spacing: 8) {
+                    BrandMark(kind: .agent(id: "claude-code", vendor: "anthropic"), size: 20)
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selected ? Color.accentColor : .secondary)
+                        .font(.body)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Official Claude")
+                            .font(.system(size: 13, weight: selected ? .medium : .regular))
+                        Text("Anthropic OAuth / subscription · no gateway")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(state.busy != nil)
+            .help("Switch to the Official Claude profile. No Kong gateway.")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
     private func modelRow(_ model: ModelProfile) -> some View {
         let selected = state.isModelActive(model)
         return HStack(spacing: 10) {
@@ -617,11 +661,6 @@ struct MenuView: View {
                         .disabled(state.busy != nil || state.usableModels.isEmpty)
                         .help(
                             "Write synced Claude-reachable models into Claude Code's /model picker (shared base URL only)"
-                        )
-                    Button("Official Claude") { state.disconnectOfficialClaude() }
-                        .disabled(state.busy != nil)
-                        .help(
-                            "Clear Kong gateway settings so Claude Code uses official Anthropic again"
                         )
                 } else if state.selectedAgentId == "codex" {
                     Text("Codex: pick a model above (Publish /model is Claude Code only)")

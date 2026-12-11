@@ -27,7 +27,7 @@ import {
   clearClaudeCodeGatewaySettings,
   detectInstall,
   describeAgent,
-  disconnectAgent,
+  applyOfficialClaude,
   formatAgentsTable,
   probeCodexResponsesSupport,
   codexResponsesUnsupportedMessage,
@@ -155,7 +155,7 @@ test("clearClaudeCodeGatewaySettings drops owned keys and modelPicker only", () 
   assert.equal(before.env.ANTHROPIC_BASE_URL, "http://gw.example");
 });
 
-test("disconnectAgent clears Claude Code gateway keys and status", async () => {
+test("applyOfficialClaude clears Claude Code gateway keys and status", async () => {
   const home = await scratchHome();
   await applyToAgent("claude-code", anthropicProfile, {
     home,
@@ -175,7 +175,7 @@ test("disconnectAgent clears Claude Code gateway keys and status", async () => {
 
   assert.equal((await agentStatus("claude-code", { home })).configured, true);
 
-  const result = await disconnectAgent("claude-code", { home });
+  const result = await applyOfficialClaude("claude-code", { home });
   assert.equal(result.cleared, true);
   assert.equal(result.modelPickerCleared, true);
   assert.ok(result.clearedKeys.includes("ANTHROPIC_BASE_URL"));
@@ -192,27 +192,28 @@ test("disconnectAgent clears Claude Code gateway keys and status", async () => {
   assert.equal(after.env?.ANTHROPIC_DEFAULT_OPUS_MODEL, undefined);
   assert.equal((await agentStatus("claude-code", { home })).configured, false);
 
-  await assert.rejects(() => disconnectAgent("codex", { home }), /claude-code/);
+  await assert.rejects(() => applyOfficialClaude("codex", { home }), /Claude Code profile only/);
 });
 
-test("disconnect / clear CLI removes Switch-owned Claude Code keys", async () => {
+test("profile use official removes Switch-owned Claude Code keys", async () => {
   const home = await scratchHome();
   await applyToAgent("claude-code", anthropicProfile, { home, token: "gw-token" });
 
-  const disconnected = await runCli(["disconnect", "--agent", "claude-code", "--json"], home);
-  assert.equal(disconnected.code, 0, disconnected.stderr);
-  const payload = JSON.parse(disconnected.stdout);
+  const switched = await runCli(["profile", "use", "official", "--json"], home);
+  assert.equal(switched.code, 0, switched.stderr);
+  const payload = JSON.parse(switched.stdout);
   assert.equal(payload.ok, true);
   assert.equal(payload.cleared, true);
-  assert.equal(payload.agent, "claude-code");
+  assert.equal(payload.activeProfile.id, "official");
 
   const status = await runCli(["status", "--json"], home);
   assert.equal(status.code, 0, status.stderr);
   assert.equal(JSON.parse(status.stdout).configured, false);
+  assert.equal(JSON.parse(status.stdout).activeProfile.id, "official");
 
-  const alias = await runCli(["clear", "--json"], home);
-  assert.equal(alias.code, 0, alias.stderr);
-  assert.equal(JSON.parse(alias.stdout).cleared, false);
+  const gone = await runCli(["disconnect", "--json"], home);
+  assert.equal(gone.code, 2);
+  assert.match(gone.stderr, /Unknown command "disconnect"/);
 });
 
 test("an agent refuses a model format it cannot call", async () => {

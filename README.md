@@ -137,8 +137,10 @@ On macOS, tokens go to the login Keychain, so they stay out of your dotfiles and
 | `agents` | Every known coding agent, installed or not: which can be switched, and where each points |
 | `sync` | Pull the model catalogue for an environment |
 | `list` | Show switchable models for an agent. `--agent codex` to scope it, `--all` to include unusable ones, `--json` for scripting |
-| `use <model>` | Point an agent at a model. `--agent codex`, `--agent cursor`, or `--agent claude-code,codex` |
-| `disconnect` / `clear` | Clear Switch-owned Claude Code gateway keys so official Anthropic works again |
+| `use <model>` | Point an agent at a model. `--agent codex`, `--agent cursor`, or `--agent claude-code,codex`. Also marks that Kong profile active for Claude Code |
+| `profile list` | Claude Code routing modes: `official`, or `<env>/<model>` |
+| `profile use official` | No gateway. Alias `anthropic`. Claude's own OAuth or subscription |
+| `profile use <env>/<model>` | Activate a Kong profile (re-runs `use`) |
 | `model-picker publish\|show\|clear` | Fill Claude Code’s `/model` list from synced anthropic models (see below) |
 | `credential set-default\|set\|clear-default\|clear\|show` | Gateway API keys: one default for the environment, optional per-model overrides |
 | `status` | Show where Claude Code points, and which environment it came from |
@@ -146,17 +148,29 @@ On macOS, tokens go to the login Keychain, so they stay out of your dotfiles and
 
 Every model command takes `--env <name>` to act on one environment without changing the active one.
 
-## Official Claude (disconnect gateway)
+## Profiles
 
-To flip Claude Code off Kong AI Gateway and back to **official Anthropic / Claude** (OAuth or subscription), clear only the keys this tool owns:
+A profile is a **routing mode** for Claude Code: where the next request goes. It is not a saved snapshot of settings, and it is not Kong Harnesses (no IdP, no fleet, no named bookmarks). v1 tracks Claude Code only.
+
+| Profile | What it does |
+| --- | --- |
+| `official` (alias `anthropic`) | No gateway. Clears Switch-owned keys so Claude's own OAuth or subscription wins |
+| `<env>/<model>` | A Kong environment plus a synced model. Activating it runs the same switch as `use` |
 
 ```bash
-kong-ai-switch disconnect
-# alias: kong-ai-switch clear
-# or in the app: select Claude Code → Official Claude
+kong-ai-switch profile list
+kong-ai-switch profile use official          # alias: anthropic
+kong-ai-switch profile use acme-poc/my-claude
+kong-ai-switch use my-claude --env acme-poc  # also marks acme-poc/my-claude active
 ```
 
-That removes `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_CUSTOM_HEADERS`, `ANTHROPIC_MODEL`, gateway hint / unknown-model enforcement keys, a Switch-published `modelPicker`, leftover CUSTOM_/DEFAULT_ picker aliases, and neutralises a Switch-installed attribution wrapper. Unrelated settings and env vars stay. Quit and reopen Claude Code afterward.
+The active profile is stored at `agents["claude-code"].activeProfile` in `~/.kong-ai-switch/state.json` (`"official"` or `{ "env", "model" }`). Model names may contain slashes; the id splits on the first slash only.
+
+In the menu bar, select **Claude Code**. **Official Claude** is a radio next to the Kong models. The checkmark is the active profile. Choosing a Kong model selects that profile.
+
+`official` removes `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_CUSTOM_HEADERS`, `ANTHROPIC_MODEL`, gateway hint / unknown-model enforcement keys, a Switch-published `modelPicker`, leftover CUSTOM_/DEFAULT_ picker aliases, and neutralises a Switch-installed attribution wrapper. Unrelated settings and env vars stay. Quit and reopen Claude Code afterward.
+
+If `kong-harnesses` is installed (its config directory or the `kong-harnesses` executable), switching prints a warning and continues. Both tools rewrite Claude Code settings; the last one you use wins.
 
 ## Claude Code `/model` picker
 
