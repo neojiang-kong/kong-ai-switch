@@ -1,6 +1,6 @@
 # kong-ai-switch
 
-Switch Claude Code, Claude Desktop, Codex, and Cursor Private Inference between the models your **Kong AI Gateway 2.0** serves, using Kong as the source of truth for what you are allowed to use.
+Switch Claude Code, Claude Desktop, Codex, Cursor Private Inference, and Antigravity between the models your **Kong AI Gateway 2.0** serves, using Kong as the source of truth for what you are allowed to use.
 
 <table align="center">
   <tr>
@@ -137,7 +137,7 @@ On macOS, tokens go to the login Keychain, so they stay out of your dotfiles and
 | `agents` | Every known coding agent, installed or not: which can be switched, and where each points |
 | `sync` | Pull the model catalogue for an environment |
 | `list` | Show switchable models for an agent. `--agent codex` to scope it, `--all` to include unusable ones, `--json` for scripting |
-| `use <model>` | Point an agent at a model. `--agent codex`, `--agent cursor`, or `--agent claude-code,codex`. Also marks that Kong profile active for Claude Code |
+| `use <model>` | Point an agent at a model. `--agent codex`, `--agent cursor`, `--agent antigravity`, or `--agent claude-code,codex`. Also marks that Kong profile active for Claude Code |
 | `profile list` | Claude Code routing modes: `official`, or `<env>/<model>` |
 | `profile use official` | No gateway. Alias `anthropic`. Claude's own OAuth or subscription |
 | `profile use <env>/<model>` | Activate a Kong profile (re-runs `use`) |
@@ -257,11 +257,13 @@ kong-ai-switch use my-gpt --agent codex
 
 Each agent has its own config file, and only the keys this tool owns are touched. Claude Code uses `~/.claude/settings.json`; Claude Desktop gets its own profile in `~/Library/Application Support/Claude-3p/configLibrary/`; Codex gets a delimited block in `~/.codex/config.toml`, leaving the rest of that file verbatim.
 
-`kong-ai-switch agents` reports `installed`, `foundAt`, and `switchable` for every known agent. One that is not on this machine still appears, with `installed` false. Detection states the binary or `.app` — Homebrew, `~/.local/bin`, nvm, fnm, Volta, asdf, directories already on `PATH`, and on macOS `/Applications` and `~/Applications` — and ignores the config files above. Claude Code is `claude` or `~/.claude/local`. Claude Desktop is `Claude.app` (`com.anthropic.claudefordesktop`). Codex is `codex`. GitHub Copilot is the `copilot` CLI, not the editor extension. Stock Cursor.app, `cursor`, and `cursor-agent` are not Cursor Private Inference, so that row stays not installed until the private build has a path of its own.
+`kong-ai-switch agents` reports `installed`, `foundAt`, and `switchable` for every known agent. One that is not on this machine still appears, with `installed` false. Detection states the binary or `.app` — Homebrew, `~/.local/bin`, nvm, fnm, Volta, asdf, directories already on `PATH`, and on macOS `/Applications` and `~/Applications` — and ignores the config files above. Claude Code is `claude` or `~/.claude/local`. Claude Desktop is `Claude.app` (`com.anthropic.claudefordesktop`). Codex is `codex`. GitHub Copilot is the `copilot` CLI, not the editor extension. Antigravity is `agy` or `Antigravity.app` (`com.google.antigravity`); consumer `Gemini.app` does not count. Stock Cursor.app, `cursor`, and `cursor-agent` are not Cursor Private Inference, so that row stays not installed until the private build has a path of its own.
 
 Hermes (OpenAI chat completions) and OpenClaw stay in that list either way. An install is the `hermes` binary, `~/.hermes/hermes-agent`, or Hermes.app, or the `openclaw` binary or `~/.openclaw`. They are not switch targets. `use --agent hermes` or `openclaw` refuses without writing their config. Finding OpenClaw does not mean the CLIs it can launch are installed.
 
 Cursor follows [Magpie](https://github.com/yetone/magpie)'s Cursor Private Inference wiring. That build reads `CURSOR_LOCAL_AGENT_BASE_URL` and `CURSOR_LOCAL_AGENT_API_KEY`; the regular Cursor editor and `cursor-agent` do not. The switch writes those two variables to `~/.kong-ai-switch/cursor-local.env` and, on macOS, sets them for the user session with `launchctl` so an app opened from the Dock sees them. It does not edit `~/.cursor`. Quit Cursor Private Inference completely and open it again. A base URL or API key in its Open configuration overrides the variables. `launchctl` forgets them at logout; the next switch sets them again.
+
+Antigravity uses Google’s enterprise gateway mode with OpenAI Chat Completions (`wireProtocol=openai`), so only openai-format Kong models apply. `use --agent antigravity` writes `~/.antigravity/settings.json` (desktop), `~/.gemini/antigravity-cli/settings.json` (`model` only; removes `modelProvider`), and `~/.kong-ai-switch/antigravity-gateway.env`, and on macOS sets `AGY_LLM_GATEWAY_*` with `launchctl`. Quit Antigravity.app completely and open it again, or `source ~/.kong-ai-switch/antigravity-gateway.env && agy`.
 
 For Claude Code, switching rewrites four keys under `env` and leaves everything else alone:
 
@@ -317,9 +319,9 @@ In the app: **Default key…** in the footer, or when entering a key check **Als
 
 ## Scope
 
-Built and verified against the Konnect AI Gateway API (OAS 3.0, spec 2.0.3), for Claude Code, Claude Desktop, Codex CLI, GitHub Copilot, and Cursor Private Inference on Konnect-managed gateways. `agents` lists each of those whether or not it is installed. Hermes and OpenClaw are detected the same way and are not switched.
+Built and verified against the Konnect AI Gateway API (OAS 3.0, spec 2.0.3), for Claude Code, Claude Desktop, Codex CLI, GitHub Copilot, Cursor Private Inference, and Antigravity on Konnect-managed gateways. `agents` lists each of those whether or not it is installed. Hermes and OpenClaw are detected the same way and are not switched.
 
-Not covered: self-hosted Kong Gateway without Konnect, where AI Models do not exist as entities and discovery would mean enumerating `ai-proxy-advanced` plugins through the Admin API. Qwen Code CLI and GitHub Copilot would each reuse the same sync with their own config writer in `src/config/agents.js`.
+Not covered: self-hosted Kong Gateway without Konnect, where AI Models do not exist as entities and discovery would mean enumerating `ai-proxy-advanced` plugins through the Admin API. Qwen Code CLI would reuse the same sync with its own config writer in `src/config/agents.js`.
 
 ## Development
 

@@ -1902,8 +1902,11 @@ async function cmdUse(positional, flags) {
     }
     if (a.envFile) {
       process.stdout.write(`Wrote ${a.envFile}\n`);
-      process.stdout.write(`  source it before launching Copilot:  source ${a.envFile} && copilot\n`);
+      if (a.agent === "github-copilot") {
+        process.stdout.write(`  source it before launching Copilot:  source ${a.envFile} && copilot\n`);
+      }
     }
+    if (a.cliFile) process.stdout.write(`Wrote ${a.cliFile}\n`);
     if (a.notice) process.stdout.write(`${a.notice}\n`);
   }
   for (const info of attributionInfos) {

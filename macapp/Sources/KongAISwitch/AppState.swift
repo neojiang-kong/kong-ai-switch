@@ -844,6 +844,8 @@ final class AppState: ObservableObject {
             text = "Now using \(displayName). In a terminal: source ~/.copilot/kong-ai-switch.env && copilot"
         } else if agentId == "cursor" {
             text = "Now using \(displayName). Quit Cursor Private Inference completely and open it again."
+        } else if agentId == "antigravity" {
+            text = "Now using \(displayName). Quit Antigravity completely and open it again (or: source ~/.kong-ai-switch/antigravity-gateway.env && agy)."
         } else {
             text = "Now using \(displayName). Restart \(agentName)."
             if let attribution, attribution.enabled {

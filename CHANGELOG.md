@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.20
+
+### Features
+- **Antigravity (Google).** Detect `agy` or `Antigravity.app` (`com.google.antigravity`). Consumer `Gemini.app` is ignored. `use --agent antigravity` points desktop + CLI at Kong via enterprise gateway mode with OpenAI Chat Completions (`wireProtocol=openai`): writes `~/.antigravity/settings.json`, `~/.gemini/antigravity-cli/settings.json` (model only; strips `modelProvider`), and `~/.kong-ai-switch/antigravity-gateway.env`, and on macOS sets `AGY_LLM_GATEWAY_*` with `launchctl` so a Dock launch sees them. OpenAI-format Kong models only. Quit Antigravity completely and reopen (or `source …/antigravity-gateway.env && agy`).
+
 ## 0.2.19
 
 ### Features

@@ -106,6 +106,7 @@ struct BrandMark: View {
             case "codex": return "terminal.fill"
             case "github-copilot": return "cat.fill"
             case "cursor": return "cursorarrow.rays"
+            case "antigravity": return "airplane"
             case "hermes": return "brain"
             case "openclaw": return "ant.fill"
             default:
@@ -113,6 +114,7 @@ struct BrandMark: View {
                 case "anthropic": return "sparkles"
                 case "openai": return "terminal.fill"
                 case "github": return "cat.fill"
+                case "google": return "airplane"
                 default: return "cpu.fill"
                 }
             }

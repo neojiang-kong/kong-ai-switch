@@ -23,6 +23,11 @@ import {
   agentStatus,
   applyCursorLocalEnv,
   setCursorUserEnv,
+  applyAntigravityDesktopSettings,
+  applyAntigravityCliSettings,
+  applyAntigravityEnv,
+  antigravityGatewayUrl,
+  setAntigravityUserEnv,
   buildClaudeDesktopProfile,
   clearClaudeCodeGatewaySettings,
   detectInstall,
@@ -61,15 +66,19 @@ test("the known agents are listed with their formats", () => {
   assert.ok(ids.includes("codex"));
   assert.ok(ids.includes("github-copilot"));
   assert.ok(ids.includes("cursor"));
+  assert.ok(ids.includes("antigravity"));
   assert.ok(ids.includes("hermes"));
   assert.ok(ids.includes("openclaw"));
   assert.deepEqual(getAgent("claude-code").formats, ["anthropic"]);
   assert.deepEqual(getAgent("codex").formats, ["openai"]);
   assert.deepEqual(getAgent("github-copilot").formats, ["openai", "anthropic"]);
   assert.deepEqual(getAgent("cursor").formats, ["openai", "anthropic"]);
+  assert.deepEqual(getAgent("antigravity").formats, ["openai"]);
   assert.equal(getAgent("claude-code").switchable, true);
+  assert.equal(getAgent("antigravity").switchable, true);
   assert.equal(getAgent("hermes").switchable, false);
   assert.equal(getAgent("openclaw").switchable, false);
+  assert.equal(getAgent("antigravity").vendor, "google");
   assert.equal(getAgent("hermes").vendor, "nous");
   assert.equal(getAgent("openclaw").vendor, "openclaw");
   assert.deepEqual(getAgent("hermes").formats, ["openai"]);
@@ -791,6 +800,130 @@ test("Cursor accepts an anthropic-format model on the same variables", async () 
   assert.equal(result.userEnv, false);
 });
 
+test("Antigravity gateway URL strips a trailing /v1", () => {
+  assert.equal(antigravityGatewayUrl("http://gw/openai/v1/"), "http://gw/openai");
+  assert.equal(antigravityGatewayUrl("http://gw/openai"), "http://gw/openai");
+});
+
+test("Antigravity writes desktop settings, CLI settings, and env file", async () => {
+  const home = await scratchHome();
+  const desktopPath = path.join(home, ".antigravity", "settings.json");
+  await mkdir(path.dirname(desktopPath), { recursive: true });
+  await writeFile(
+    desktopPath,
+    JSON.stringify({ theme: "dark", gateway: { enabled: false, url: "https://old" } }, null, 2),
+  );
+  const cliPath = path.join(home, ".gemini", "antigravity-cli", "settings.json");
+  await mkdir(path.dirname(cliPath), { recursive: true });
+  await writeFile(
+    cliPath,
+    JSON.stringify({ modelProvider: "gemini", model: "old", permissions: { allow: ["x"] } }, null, 2),
+  );
+
+  const calls = [];
+  const result = await applyToAgent("antigravity", openaiProfile, {
+    home,
+    token: "agy-key",
+    userEnv: async (env) => {
+      calls.push(env);
+      return true;
+    },
+  });
+
+  assert.equal(result.file, desktopPath);
+  assert.equal(result.envFile, path.join(home, ".kong-ai-switch", "antigravity-gateway.env"));
+  assert.equal(result.cliFile, cliPath);
+  assert.equal(result.userEnv, true);
+  assert.match(result.notice, /Quit Antigravity/);
+
+  const desktop = JSON.parse(await readFile(desktopPath, "utf8"));
+  assert.equal(desktop.theme, "dark");
+  assert.equal(desktop.gateway.enabled, true);
+  assert.equal(desktop.gateway.url, "http://localhost:8000/openai");
+  assert.equal(desktop.gateway.apiKey, "agy-key");
+  assert.equal(desktop.gateway.wireProtocol, "openai");
+  assert.equal(desktop.models.defaultModelId, "my-gpt");
+  assert.deepEqual(desktop.models.list, [{ modelId: "my-gpt" }]);
+
+  const cli = JSON.parse(await readFile(cliPath, "utf8"));
+  assert.equal(cli.model, "my-gpt");
+  assert.equal(cli.modelProvider, undefined);
+  assert.deepEqual(cli.permissions, { allow: ["x"] });
+
+  const envText = await readFile(result.envFile, "utf8");
+  assert.match(envText, /AGY_LLM_GATEWAY_URL='http:\/\/localhost:8000\/openai'/);
+  assert.match(envText, /AGY_LLM_GATEWAY_API_KEY='agy-key'/);
+  assert.match(envText, /AGY_LLM_GATEWAY_WIRE_PROTOCOL='openai'/);
+  assert.match(envText, /AGY_LLM_GATEWAY_MODELS='my-gpt'/);
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].AGY_LLM_GATEWAY_URL, "http://localhost:8000/openai");
+  assert.equal(calls[0].AGY_LLM_GATEWAY_API_KEY, "agy-key");
+  assert.equal(calls[0].AGY_LLM_GATEWAY_WIRE_PROTOCOL, "openai");
+  assert.equal(calls[0].AGY_LLM_GATEWAY_MODELS, "my-gpt");
+
+  const status = await agentStatus("antigravity", { home });
+  assert.equal(status.configured, true);
+  assert.equal(status.model, "my-gpt");
+  assert.equal(status.baseUrl, "http://localhost:8000/openai");
+  assert.equal(status.hasToken, true);
+});
+
+test("Antigravity refuses anthropic-only models", async () => {
+  const home = await scratchHome();
+  await assert.rejects(
+    () => applyToAgent("antigravity", anthropicProfile, { home, userEnv: false }),
+    /cannot call "my-claude"/,
+  );
+});
+
+test("Antigravity helpers preserve unrelated settings keys", () => {
+  const desktop = applyAntigravityDesktopSettings(
+    { theme: "dark", gateway: { customHeaders: { "X-Cost-Center": "se" } } },
+    openaiProfile,
+    { token: "k" },
+  );
+  assert.equal(desktop.theme, "dark");
+  assert.equal(desktop.gateway.customHeaders["X-Cost-Center"], "se");
+  assert.equal(desktop.gateway.wireProtocol, "openai");
+
+  const cli = applyAntigravityCliSettings(
+    { modelProvider: "gemini", model: "old", title: { type: "command" } },
+    openaiProfile,
+  );
+  assert.equal(cli.model, "my-gpt");
+  assert.equal(cli.modelProvider, undefined);
+  assert.deepEqual(cli.title, { type: "command" });
+
+  assert.match(applyAntigravityEnv(openaiProfile, { token: "k" }), /AGY_LLM_GATEWAY_MODELS='my-gpt'/);
+});
+
+test("Antigravity launchctl sets gateway variables", async () => {
+  const calls = [];
+  const applied = await setAntigravityUserEnv(
+    {
+      AGY_LLM_GATEWAY_URL: "http://gw",
+      AGY_LLM_GATEWAY_API_KEY: "secret",
+      AGY_LLM_GATEWAY_WIRE_PROTOCOL: "openai",
+      AGY_LLM_GATEWAY_MODELS: "m",
+    },
+    {
+      platform: "darwin",
+      run: async (_cmd, args) => {
+        calls.push(args);
+      },
+    },
+  );
+  assert.equal(applied, true);
+  assert.deepEqual(calls, [
+    ["setenv", "AGY_LLM_GATEWAY_URL", "http://gw"],
+    ["setenv", "AGY_LLM_GATEWAY_API_KEY", "secret"],
+    ["setenv", "AGY_LLM_GATEWAY_WIRE_PROTOCOL", "openai"],
+    ["setenv", "AGY_LLM_GATEWAY_MODELS", "m"],
+  ]);
+  assert.equal(await setAntigravityUserEnv({}, { platform: "linux", run: async () => {} }), false);
+});
+
 test("Cursor launchctl sets both variables and does not echo the key in errors", async () => {
   const calls = [];
   const applied = await setCursorUserEnv(
@@ -1317,6 +1450,9 @@ test("config files this tool writes do not count as an install", async () => {
     [path.join(home, ".copilot", "settings.json")]: "file",
     [path.join(home, ".copilot", "kong-ai-switch.env")]: "file",
     [path.join(home, ".kong-ai-switch", "cursor-local.env")]: "file",
+    [path.join(home, ".antigravity", "settings.json")]: "file",
+    [path.join(home, ".kong-ai-switch", "antigravity-gateway.env")]: "file",
+    [path.join(home, ".gemini", "antigravity-cli", "settings.json")]: "file",
     [path.join(home, ".hermes")]: "dir",
     [path.join(home, ".hermes", "config.yaml")]: "file",
     [path.join(home, ".openclaw", "openclaw.json")]: "file",
@@ -1327,6 +1463,7 @@ test("config files this tool writes do not count as an install", async () => {
     "codex",
     "github-copilot",
     "cursor",
+    "antigravity",
     "hermes",
     "openclaw",
   ]) {
@@ -1355,6 +1492,41 @@ test("stock Cursor paths are not Cursor Private Inference", async () => {
   });
   assert.equal(found.installed, false);
   assert.equal(found.foundAt, null);
+});
+
+test("Antigravity is agy or Antigravity.app, not Gemini.app or settings", async () => {
+  const home = FAKE_HOME;
+  const bin = path.join(home, ".local", "bin", "agy");
+  assert.equal(
+    (await detect("antigravity", { home, entries: { [bin]: "file" } })).foundAt,
+    bin,
+  );
+
+  const app = "/Applications/Antigravity.app";
+  const plist = path.join(app, "Contents", "Info.plist");
+  const found = await detect("antigravity", {
+    home,
+    entries: { [app]: "dir", [plist]: "file" },
+    plists: {
+      [plist]: `<?xml version="1.0"?><plist><dict><key>CFBundleIdentifier</key><string>com.google.antigravity</string></dict></plist>`,
+    },
+  });
+  assert.equal(found.foundAt, app);
+
+  const gemini = "/Applications/Gemini.app";
+  const geminiPlist = path.join(gemini, "Contents", "Info.plist");
+  const miss = await detect("antigravity", {
+    home,
+    entries: {
+      [gemini]: "dir",
+      [geminiPlist]: "file",
+      [path.join(home, ".antigravity", "settings.json")]: "file",
+    },
+    plists: {
+      [geminiPlist]: `<?xml version="1.0"?><plist><dict><key>CFBundleIdentifier</key><string>com.google.GeminiMacOS</string></dict></plist>`,
+    },
+  });
+  assert.equal(miss.installed, false);
 });
 
 test("Hermes is the binary, the hermes-agent checkout, or the app — not the data dir", async () => {

@@ -184,6 +184,42 @@ export const AGENTS = {
   },
 
   /**
+   * Google Antigravity (desktop app + CLI `agy`).
+   *
+   * Enterprise gateway mode with OpenAI Chat Completions wire protocol:
+   * desktop reads ~/.antigravity/settings.json; CLI also needs AGY_LLM_GATEWAY_*
+   * (env file + launchctl on macOS so a Dock launch sees them) and
+   * ~/.gemini/antigravity-cli/settings.json `model` without modelProvider.
+   * Consumer Gemini.app is a different product and is ignored.
+   * Docs: https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway
+   */
+  antigravity: {
+    id: "antigravity",
+    name: "Antigravity",
+    vendor: "google",
+    formats: ["openai"],
+    kind: "antigravity-gateway",
+    configPath: (home) => path.join(home, ".antigravity", "settings.json"),
+    envPath: (home) => path.join(home, ".kong-ai-switch", "antigravity-gateway.env"),
+    cliSettingsPath: (home) => path.join(home, ".gemini", "antigravity-cli", "settings.json"),
+    ownedKeys: [
+      "gateway",
+      "models",
+      "AGY_LLM_GATEWAY_URL",
+      "AGY_LLM_GATEWAY_API_KEY",
+      "AGY_LLM_GATEWAY_WIRE_PROTOCOL",
+      "AGY_LLM_GATEWAY_MODELS",
+    ],
+    switchable: true,
+    /** `agy` binary, or Antigravity.app. Not Gemini.app, settings.json, or our env file. */
+    install: {
+      binaries: ["agy"],
+      apps: [{ name: "Antigravity.app", bundleId: "com.google.antigravity" }],
+      ignoreApps: ["Gemini.app"],
+    },
+  },
+
+  /**
    * Nous Research Hermes Agent. Detected only — do not write ~/.hermes/config.yaml.
    * Protocol is OpenAI chat completions. HERMES_HOME can move the data dir;
    * the official installer default (~/.local/bin/hermes, ~/.hermes/hermes-agent,
@@ -1544,6 +1580,189 @@ async function statusCursorLocal(agent, { home }) {
 }
 
 // ---------------------------------------------------------------------------
+// Google Antigravity (desktop + CLI enterprise gateway, OpenAI wire)
+// ---------------------------------------------------------------------------
+
+/** Env vars Antigravity CLI / Dock-launched app read for enterprise gateway mode. */
+export const ANTIGRAVITY_GATEWAY_VARS = Object.freeze([
+  "AGY_LLM_GATEWAY_URL",
+  "AGY_LLM_GATEWAY_API_KEY",
+  "AGY_LLM_GATEWAY_WIRE_PROTOCOL",
+  "AGY_LLM_GATEWAY_MODELS",
+]);
+
+/**
+ * Base URL Antigravity should call. OpenAI wire posts to `${url}/v1/chat/completions`,
+ * so a Kong route that already ends in `/v1` is trimmed to avoid `/v1/v1/...`.
+ */
+export function antigravityGatewayUrl(baseUrl) {
+  let url = String(baseUrl ?? "").replace(/\/+$/, "");
+  if (/\/v1$/i.test(url)) url = url.replace(/\/v1$/i, "");
+  return url;
+}
+
+/**
+ * Set or clear Antigravity gateway variables in the macOS user session.
+ * Same launchctl pattern as Cursor Private Inference.
+ */
+export async function setAntigravityUserEnv(
+  env,
+  { platform = process.platform, run = execFileAsync } = {},
+) {
+  if (platform !== "darwin") return false;
+  for (const key of ANTIGRAVITY_GATEWAY_VARS) {
+    const args = env && Object.hasOwn(env, key) ? ["setenv", key, String(env[key])] : ["unsetenv", key];
+    try {
+      await run("launchctl", args);
+    } catch (cause) {
+      const action = args[0];
+      throw new Error(
+        `Could not ${action} ${key} with launchctl (${cause?.code ?? "error"}). ` +
+          `Antigravity.app opened from the Dock will not see the new gateway.`,
+      );
+    }
+  }
+  return true;
+}
+
+/** Desktop user settings shape (lowest-precedence gateway source). */
+export function applyAntigravityDesktopSettings(settings, profile, { token } = {}) {
+  const next = structuredClone(settings ?? {});
+  const url = antigravityGatewayUrl(profile.baseUrl);
+  const modelId = String(profile.clientModelId ?? "");
+  next.gateway = {
+    ...(typeof next.gateway === "object" && next.gateway ? next.gateway : {}),
+    enabled: true,
+    url,
+    apiKey: String(token || "kong-ai-gateway"),
+    wireProtocol: "openai",
+  };
+  next.models = {
+    defaultModelId: modelId,
+    list: modelId ? [{ modelId }] : [],
+  };
+  return next;
+}
+
+/**
+ * CLI settings for gateway mode: plain `model` string, and no `modelProvider`
+ * (that key forces Gemini API key mode and breaks AGY_LLM_GATEWAY_*).
+ */
+export function applyAntigravityCliSettings(settings, profile) {
+  const next = structuredClone(settings ?? {});
+  next.model = String(profile.clientModelId ?? "");
+  delete next.modelProvider;
+  return next;
+}
+
+export function applyAntigravityEnv(profile, { token } = {}) {
+  const BEGIN = "# >>> kong-ai-switch (managed) >>>";
+  const END = "# <<< kong-ai-switch (managed) <<<";
+  const url = antigravityGatewayUrl(profile.baseUrl);
+  const modelId = String(profile.clientModelId ?? "");
+  const key = String(token || "kong-ai-gateway");
+  return [
+    BEGIN,
+    "# Point Google Antigravity (desktop + agy CLI) at Kong AI Gateway.",
+    "# Desktop also reads ~/.antigravity/settings.json; CLI needs these vars.",
+    `# Usage:  source ~/.kong-ai-switch/antigravity-gateway.env && agy`,
+    `export AGY_LLM_GATEWAY_URL=${shellQuote(url)}`,
+    `export AGY_LLM_GATEWAY_API_KEY=${shellQuote(key)}`,
+    `export AGY_LLM_GATEWAY_WIRE_PROTOCOL=${shellQuote("openai")}`,
+    `export AGY_LLM_GATEWAY_MODELS=${shellQuote(modelId)}`,
+    END,
+    "",
+  ].join("\n");
+}
+
+function antigravityGatewayEnvObject(profile, { token } = {}) {
+  return {
+    AGY_LLM_GATEWAY_URL: antigravityGatewayUrl(profile.baseUrl),
+    AGY_LLM_GATEWAY_API_KEY: String(token || "kong-ai-gateway"),
+    AGY_LLM_GATEWAY_WIRE_PROTOCOL: "openai",
+    AGY_LLM_GATEWAY_MODELS: String(profile.clientModelId ?? ""),
+  };
+}
+
+function antigravityNotice({ userEnv, file, envFile, cliFile }) {
+  const lines = [
+    "Antigravity uses enterprise gateway mode with OpenAI Chat Completions (wireProtocol=openai).",
+    "Quit Antigravity.app completely and open it again (Dock launches need the launchctl vars).",
+    `Desktop settings: ${file}`,
+    `CLI settings: ${cliFile}`,
+  ];
+  if (userEnv) {
+    lines.push(
+      "Set AGY_LLM_GATEWAY_* for this macOS user session with launchctl. They clear at logout; the next switch sets them again.",
+    );
+  } else if (process.platform !== "darwin") {
+    lines.push(`Source the env file before a shell launch: set -a && source ${envFile} && set +a`);
+  }
+  lines.push(`CLI: source ${envFile} && agy`);
+  return lines.join("\n");
+}
+
+async function applyAntigravityGateway(agent, profile, { token, home, userEnv }) {
+  const file = agent.configPath(home);
+  const envFile = agent.envPath(home);
+  const cliFile = agent.cliSettingsPath(home);
+  const key = token || "kong-ai-gateway";
+
+  const { settings, existed } = await readJsonSettings(file);
+  const nextDesktop = applyAntigravityDesktopSettings(settings, profile, { token: key });
+  await writeAtomic(file, JSON.stringify(nextDesktop, null, 2) + "\n");
+
+  const { settings: cliSettings } = await readJsonSettings(cliFile);
+  const nextCli = applyAntigravityCliSettings(cliSettings, profile);
+  await writeAtomic(cliFile, JSON.stringify(nextCli, null, 2) + "\n");
+
+  await writeAtomic(envFile, applyAntigravityEnv(profile, { token: key }));
+
+  const env = antigravityGatewayEnvObject(profile, { token: key });
+  const enableUserEnv = userEnv !== undefined ? userEnv !== false : home === homedir();
+  let userEnvApplied = false;
+  if (enableUserEnv) {
+    userEnvApplied =
+      typeof userEnv === "function" ? Boolean(await userEnv(env)) : await setAntigravityUserEnv(env);
+  }
+
+  return {
+    agent: agent.id,
+    file,
+    envFile,
+    cliFile,
+    created: !existed,
+    userEnv: userEnvApplied,
+    notice: antigravityNotice({ userEnv: userEnvApplied, file, envFile, cliFile }),
+  };
+}
+
+async function statusAntigravityGateway(agent, { home }) {
+  const file = agent.configPath(home);
+  const { settings, existed } = await readJsonSettings(file).catch(() => ({
+    settings: {},
+    existed: false,
+  }));
+  if (!existed) {
+    return { agent: agent.id, file, configured: false, envFile: agent.envPath(home) };
+  }
+  const gateway = settings.gateway && typeof settings.gateway === "object" ? settings.gateway : {};
+  const models = settings.models && typeof settings.models === "object" ? settings.models : {};
+  const baseUrl = typeof gateway.url === "string" ? gateway.url : null;
+  const model = typeof models.defaultModelId === "string" ? models.defaultModelId : null;
+  const enabled = gateway.enabled === true;
+  return {
+    agent: agent.id,
+    file,
+    configured: Boolean(enabled && (baseUrl || model)),
+    baseUrl,
+    model,
+    hasToken: Boolean(gateway.apiKey),
+    envFile: agent.envPath(home),
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
@@ -1681,6 +1900,10 @@ export async function applyToAgent(
 
   if (agent.kind === "cursor-local") {
     return applyCursorLocal(agent, bound, { token, home, userEnv });
+  }
+
+  if (agent.kind === "antigravity-gateway") {
+    return applyAntigravityGateway(agent, bound, { token, home, userEnv });
   }
 
   if (agent.kind === "claude-desktop-3p") {
@@ -1865,6 +2088,10 @@ export async function agentStatus(agentId, { home = homedir() } = {}) {
 
   if (agent.kind === "cursor-local") {
     return statusCursorLocal(agent, { home });
+  }
+
+  if (agent.kind === "antigravity-gateway") {
+    return statusAntigravityGateway(agent, { home });
   }
 
   if (agent.kind === "claude-desktop-3p") {
