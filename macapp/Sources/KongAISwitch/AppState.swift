@@ -845,7 +845,7 @@ final class AppState: ObservableObject {
         } else if agentId == "cursor" {
             text = "Now using \(displayName). Quit Cursor Private Inference completely and open it again."
         } else if agentId == "antigravity" {
-            text = "Now using \(displayName). Quit Antigravity completely and open it again (or: source ~/.kong-ai-switch/antigravity-gateway.env && agy)."
+            text = "Now using \(displayName). Quit Antigravity.app and reopen. For CLI: Switch installs the agy wrapper source line in ~/.zshrc when missing — open a new terminal so `agy` picks it up."
         } else {
             text = "Now using \(displayName). Restart \(agentName)."
             if let attribution, attribution.enabled {

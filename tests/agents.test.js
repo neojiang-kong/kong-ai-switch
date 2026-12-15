@@ -27,6 +27,11 @@ import {
   applyAntigravityCliSettings,
   applyAntigravityEnv,
   antigravityGatewayUrl,
+  antigravitySourceLine,
+  buildAntigravityShellWrapper,
+  buildAntigravityShellRcBlock,
+  ensureAntigravityShellRc,
+  ANTIGRAVITY_RC_BEGIN,
   setAntigravityUserEnv,
   buildClaudeDesktopProfile,
   clearClaudeCodeGatewaySettings,
@@ -833,8 +838,20 @@ test("Antigravity writes desktop settings, CLI settings, and env file", async ()
   assert.equal(result.file, desktopPath);
   assert.equal(result.envFile, path.join(home, ".kong-ai-switch", "antigravity-gateway.env"));
   assert.equal(result.cliFile, cliPath);
+  assert.equal(result.wrapperFile, path.join(home, ".kong-ai-switch", "antigravity.sh"));
+  assert.match(result.sourceLine, /antigravity\.sh/);
   assert.equal(result.userEnv, true);
+  // Scratch homes skip shell rc unless shellRc: true.
+  assert.equal(result.shellRcInstalled, false);
+  assert.deepEqual(result.shellRc, []);
   assert.match(result.notice, /Quit Antigravity/);
+  assert.match(result.notice, /Add this line to ~\/\.zshrc once/);
+
+  const wrapper = await readFile(result.wrapperFile, "utf8");
+  assert.match(wrapper, /agy\(\) \{/);
+  assert.match(wrapper, /antigravity-gateway\.env/);
+  assert.match(wrapper, /command agy/);
+  assert.match(wrapper, /Switch installs the source line/);
 
   const desktop = JSON.parse(await readFile(desktopPath, "utf8"));
   assert.equal(desktop.theme, "dark");
@@ -861,12 +878,118 @@ test("Antigravity writes desktop settings, CLI settings, and env file", async ()
   assert.equal(calls[0].AGY_LLM_GATEWAY_API_KEY, "agy-key");
   assert.equal(calls[0].AGY_LLM_GATEWAY_WIRE_PROTOCOL, "openai");
   assert.equal(calls[0].AGY_LLM_GATEWAY_MODELS, "my-gpt");
+  assert.equal(calls[0].AGY_LLM_GATEWAY_HEADERS, undefined);
 
   const status = await agentStatus("antigravity", { home });
   assert.equal(status.configured, true);
   assert.equal(status.model, "my-gpt");
   assert.equal(status.baseUrl, "http://localhost:8000/openai");
   assert.equal(status.hasToken, true);
+});
+
+test("Antigravity shell rc install is idempotent and leaves unrelated lines alone", async () => {
+  const home = await scratchHome();
+  const zshrc = path.join(home, ".zshrc");
+  const bashrc = path.join(home, ".bashrc");
+  await writeFile(zshrc, "# my aliases\nexport PATH=/opt/bin:$PATH\n", "utf8");
+  await writeFile(bashrc, "# bash only\n", "utf8");
+
+  const first = await ensureAntigravityShellRc({ home });
+  assert.deepEqual(
+    first.map((r) => r.action),
+    ["appended", "appended"],
+  );
+
+  const zsh1 = await readFile(zshrc, "utf8");
+  assert.match(zsh1, /^# my aliases\nexport PATH=\/opt\/bin:\$PATH\n/);
+  assert.match(zsh1, new RegExp(ANTIGRAVITY_RC_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(zsh1, /antigravity\.sh/);
+  assert.equal(zsh1.split(ANTIGRAVITY_RC_BEGIN).length - 1, 1);
+
+  const second = await ensureAntigravityShellRc({ home });
+  assert.deepEqual(
+    second.map((r) => r.action),
+    ["unchanged", "unchanged"],
+  );
+  assert.equal(await readFile(zshrc, "utf8"), zsh1);
+  assert.equal((await readFile(bashrc, "utf8")).split(ANTIGRAVITY_RC_BEGIN).length - 1, 1);
+});
+
+test("Antigravity shell rc creates ~/.zshrc and skips missing ~/.bashrc", async () => {
+  const home = await scratchHome();
+  const results = await ensureAntigravityShellRc({ home });
+  assert.equal(results[0].action, "created");
+  assert.equal(results[1].action, "skipped");
+  const zshrc = await readFile(path.join(home, ".zshrc"), "utf8");
+  assert.equal(zshrc, buildAntigravityShellRcBlock(home));
+});
+
+test("Antigravity apply installs shell rc when shellRc: true", async () => {
+  const home = await scratchHome();
+  const result = await applyToAgent("antigravity", openaiProfile, {
+    home,
+    token: "agy-key",
+    userEnv: false,
+    shellRc: true,
+  });
+  assert.equal(result.shellRcInstalled, true);
+  assert.match(result.notice, /Installed the agy wrapper source line/);
+  const zshrc = await readFile(path.join(home, ".zshrc"), "utf8");
+  assert.match(zshrc, /antigravity\.sh/);
+
+  const again = await applyToAgent("antigravity", openaiProfile, {
+    home,
+    token: "agy-key",
+    userEnv: false,
+    shellRc: true,
+  });
+  assert.equal(again.shellRcInstalled, false);
+  assert.equal(again.shellRcAlready, true);
+  assert.match(again.notice, /already present/);
+});
+
+test("Antigravity shell rc skips when the exact source line already exists", async () => {
+  const home = await scratchHome();
+  const line = antigravitySourceLine(home);
+  await writeFile(path.join(home, ".zshrc"), `# manual\n${line}\n`, "utf8");
+  const results = await ensureAntigravityShellRc({ home });
+  assert.equal(results[0].action, "unchanged");
+  assert.doesNotMatch(await readFile(path.join(home, ".zshrc"), "utf8"), new RegExp(ANTIGRAVITY_RC_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+});
+
+test("Antigravity key-auth puts the credential in customHeaders / AGY_LLM_GATEWAY_HEADERS", async () => {
+  const home = await scratchHome();
+  const keyAuthProfile = {
+    ...openaiProfile,
+    requiresAuth: true,
+    auth: {
+      required: true,
+      preferred: { kind: "key-auth", header: "X-API-Key" },
+    },
+  };
+  const calls = [];
+  const result = await applyToAgent("antigravity", keyAuthProfile, {
+    home,
+    token: "kong-consumer-key",
+    userEnv: async (env) => {
+      calls.push(env);
+      return true;
+    },
+  });
+
+  const desktop = JSON.parse(await readFile(result.file, "utf8"));
+  // Antigravity always sends apiKey as Bearer; Kong wants X-API-Key / apikey.
+  assert.equal(desktop.gateway.apiKey, "kong-ai-gateway");
+  assert.equal(desktop.gateway.customHeaders["X-API-Key"], "kong-consumer-key");
+  assert.equal(desktop.gateway.customHeaders.apikey, undefined);
+
+  const envText = await readFile(result.envFile, "utf8");
+  assert.match(envText, /AGY_LLM_GATEWAY_API_KEY='kong-ai-gateway'/);
+  assert.match(envText, /AGY_LLM_GATEWAY_HEADERS='X-API-Key: kong-consumer-key'/);
+  assert.doesNotMatch(envText, /AGY_LLM_GATEWAY_API_KEY='kong-consumer-key'/);
+
+  assert.equal(calls[0].AGY_LLM_GATEWAY_API_KEY, "kong-ai-gateway");
+  assert.equal(calls[0].AGY_LLM_GATEWAY_HEADERS, "X-API-Key: kong-consumer-key");
 });
 
 test("Antigravity refuses anthropic-only models", async () => {
@@ -886,6 +1009,20 @@ test("Antigravity helpers preserve unrelated settings keys", () => {
   assert.equal(desktop.theme, "dark");
   assert.equal(desktop.gateway.customHeaders["X-Cost-Center"], "se");
   assert.equal(desktop.gateway.wireProtocol, "openai");
+  assert.equal(desktop.gateway.apiKey, "k");
+
+  const keyAuthDesktop = applyAntigravityDesktopSettings(
+    { gateway: { customHeaders: { "X-Cost-Center": "se", apikey: "stale" } } },
+    {
+      ...openaiProfile,
+      auth: { preferred: { kind: "key-auth", header: "X-API-Key" } },
+    },
+    { token: "fresh" },
+  );
+  assert.equal(keyAuthDesktop.gateway.apiKey, "kong-ai-gateway");
+  assert.equal(keyAuthDesktop.gateway.customHeaders["X-Cost-Center"], "se");
+  assert.equal(keyAuthDesktop.gateway.customHeaders["X-API-Key"], "fresh");
+  assert.equal(keyAuthDesktop.gateway.customHeaders.apikey, undefined);
 
   const cli = applyAntigravityCliSettings(
     { modelProvider: "gemini", model: "old", title: { type: "command" } },
@@ -896,6 +1033,9 @@ test("Antigravity helpers preserve unrelated settings keys", () => {
   assert.deepEqual(cli.title, { type: "command" });
 
   assert.match(applyAntigravityEnv(openaiProfile, { token: "k" }), /AGY_LLM_GATEWAY_MODELS='my-gpt'/);
+  assert.doesNotMatch(applyAntigravityEnv(openaiProfile, { token: "k" }), /AGY_LLM_GATEWAY_HEADERS/);
+  assert.match(antigravitySourceLine("/tmp/home"), /antigravity\.sh/);
+  assert.match(buildAntigravityShellWrapper({ home: "/tmp/home" }), /agy\(\) \{/);
 });
 
 test("Antigravity launchctl sets gateway variables", async () => {
@@ -906,6 +1046,7 @@ test("Antigravity launchctl sets gateway variables", async () => {
       AGY_LLM_GATEWAY_API_KEY: "secret",
       AGY_LLM_GATEWAY_WIRE_PROTOCOL: "openai",
       AGY_LLM_GATEWAY_MODELS: "m",
+      AGY_LLM_GATEWAY_HEADERS: "X-API-Key: secret",
     },
     {
       platform: "darwin",
@@ -920,7 +1061,25 @@ test("Antigravity launchctl sets gateway variables", async () => {
     ["setenv", "AGY_LLM_GATEWAY_API_KEY", "secret"],
     ["setenv", "AGY_LLM_GATEWAY_WIRE_PROTOCOL", "openai"],
     ["setenv", "AGY_LLM_GATEWAY_MODELS", "m"],
+    ["setenv", "AGY_LLM_GATEWAY_HEADERS", "X-API-Key: secret"],
   ]);
+
+  const cleared = [];
+  await setAntigravityUserEnv(
+    {
+      AGY_LLM_GATEWAY_URL: "http://gw",
+      AGY_LLM_GATEWAY_API_KEY: "kong-ai-gateway",
+      AGY_LLM_GATEWAY_WIRE_PROTOCOL: "openai",
+      AGY_LLM_GATEWAY_MODELS: "m",
+    },
+    {
+      platform: "darwin",
+      run: async (_cmd, args) => {
+        cleared.push(args);
+      },
+    },
+  );
+  assert.deepEqual(cleared.at(-1), ["unsetenv", "AGY_LLM_GATEWAY_HEADERS"]);
   assert.equal(await setAntigravityUserEnv({}, { platform: "linux", run: async () => {} }), false);
 });
 

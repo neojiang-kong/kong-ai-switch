@@ -263,7 +263,15 @@ Hermes (OpenAI chat completions) and OpenClaw stay in that list either way. An i
 
 Cursor follows [Magpie](https://github.com/yetone/magpie)'s Cursor Private Inference wiring. That build reads `CURSOR_LOCAL_AGENT_BASE_URL` and `CURSOR_LOCAL_AGENT_API_KEY`; the regular Cursor editor and `cursor-agent` do not. The switch writes those two variables to `~/.kong-ai-switch/cursor-local.env` and, on macOS, sets them for the user session with `launchctl` so an app opened from the Dock sees them. It does not edit `~/.cursor`. Quit Cursor Private Inference completely and open it again. A base URL or API key in its Open configuration overrides the variables. `launchctl` forgets them at logout; the next switch sets them again.
 
-Antigravity uses Google’s enterprise gateway mode with OpenAI Chat Completions (`wireProtocol=openai`), so only openai-format Kong models apply. `use --agent antigravity` writes `~/.antigravity/settings.json` (desktop), `~/.gemini/antigravity-cli/settings.json` (`model` only; removes `modelProvider`), and `~/.kong-ai-switch/antigravity-gateway.env`, and on macOS sets `AGY_LLM_GATEWAY_*` with `launchctl`. Quit Antigravity.app completely and open it again, or `source ~/.kong-ai-switch/antigravity-gateway.env && agy`.
+Antigravity uses Google’s enterprise gateway mode with OpenAI Chat Completions (`wireProtocol=openai`), so only openai-format Kong models apply. Antigravity always sends `Authorization: Bearer`; for Kong key-auth Switch puts the consumer key in `gateway.customHeaders` / `AGY_LLM_GATEWAY_HEADERS` (`apikey` or `X-API-Key`) and keeps a placeholder bearer. `use --agent antigravity` writes `~/.antigravity/settings.json` (desktop), `~/.gemini/antigravity-cli/settings.json` (`model` only; removes `modelProvider`), `~/.kong-ai-switch/antigravity-gateway.env`, and `~/.kong-ai-switch/antigravity.sh` (an `agy()` wrapper), and on macOS sets `AGY_LLM_GATEWAY_*` with `launchctl` for Dock launches. Quit Antigravity.app completely and open it again. The CLI does not read desktop settings alone — Switch installs this managed source line into `~/.zshrc` when missing (and into `~/.bashrc` only if that file already exists); open a new terminal after the first install:
+
+```bash
+# >>> kong-ai-switch antigravity (managed) >>>
+[ -f "$HOME/.kong-ai-switch/antigravity.sh" ] && source "$HOME/.kong-ai-switch/antigravity.sh"
+# <<< kong-ai-switch antigravity (managed) <<<
+```
+
+Later switches are idempotent and do not duplicate the block. Every `agy` then loads the Kong gateway env automatically.
 
 For Claude Code, switching rewrites four keys under `env` and leaves everything else alone:
 

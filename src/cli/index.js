@@ -1907,6 +1907,23 @@ async function cmdUse(positional, flags) {
       }
     }
     if (a.cliFile) process.stdout.write(`Wrote ${a.cliFile}\n`);
+    if (a.wrapperFile) process.stdout.write(`Wrote ${a.wrapperFile}\n`);
+    if (a.sourceLine) {
+      if (a.shellRcInstalled) {
+        const files = (a.shellRc ?? [])
+          .filter((r) => r.action === "appended" || r.action === "created")
+          .map((r) => r.file);
+        process.stdout.write(
+          `Installed agy wrapper source line in ${files.join(", ")}. Open a new terminal.\n`,
+        );
+      } else if (a.shellRcAlready) {
+        process.stdout.write(`agy wrapper source line already present in shell rc.\n`);
+      } else {
+        process.stdout.write(
+          `Add once to ~/.zshrc (or ~/.bashrc), then open a new terminal:\n  ${a.sourceLine}\n`,
+        );
+      }
+    }
     if (a.notice) process.stdout.write(`${a.notice}\n`);
   }
   for (const info of attributionInfos) {

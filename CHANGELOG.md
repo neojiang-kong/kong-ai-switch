@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.21
+
+### Fixes
+- **Antigravity 401 against Kong key-auth.** Antigravity always sends `Authorization: Bearer <apiKey>`, but Kong key-auth expects `apikey` / `X-API-Key`. Switch now puts the consumer key in `gateway.customHeaders` and `AGY_LLM_GATEWAY_HEADERS`, with a placeholder bearer — same pattern as Claude Desktop.
+
+### Features
+- **Antigravity CLI wrapper + shell rc.** `use --agent antigravity` writes `~/.kong-ai-switch/antigravity.sh` (`agy()` loads the managed gateway env) and idempotently installs a managed source block into `~/.zshrc` when missing (and `~/.bashrc` only if that file already exists). Open a new terminal after the first install.
+
 ## 0.2.20
 
 ### Features
