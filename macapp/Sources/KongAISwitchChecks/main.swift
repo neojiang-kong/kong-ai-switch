@@ -196,14 +196,22 @@ let modelJSON = """
      "format":"openai","formats":["openai","anthropic"],
      "baseUrl":"http://localhost:8000/claude-opus-5-5","clientModelId":"claude-opus-5-5",
      "targets":[{"model":"global.anthropic.claude-opus-5-5","provider":"bedrock-it"}],
-     "requiresAuth":false,"claudeCode":{"ok":true,"reason":null},"active":false}
+     "requiresAuth":false,"claudeCode":{"ok":true,"reason":null},"active":false},
+    {"id":"g:gem","name":"gemini-2.5-pro","displayName":"Gemini","gatewayName":"Neo Demo",
+     "format":"gemini","formats":["gemini"],"baseUrl":"http://localhost:8000","clientModelId":"gemini-2.5-pro",
+     "targets":[{"model":"gemini-2.5-pro","provider":"vertex"}],
+     "requiresAuth":true,"claudeCode":{"ok":false,"reason":"serves gemini"},"active":false}
   ]
 }
 """
 
 do {
     let list = try makeCLI(StubRunner(stdout: modelJSON)).listModels(environment: "mine")
-    checkEqual("decodes three profiles", list.profiles.count, 3)
+    checkEqual("decodes four profiles", list.profiles.count, 4)
+    checkEqual("gemini-only matches Antigravity", list.profiles[3].matches(agentFormats: ["openai", "gemini"]), true)
+    checkEqual("gemini-only misses Codex", list.profiles[3].matches(agentFormats: ["openai"]), false)
+    checkEqual("gemini-only uses genai on Antigravity", list.profiles[3].antigravityUsesGenai, true)
+    checkEqual("dual-format keeps openai on Antigravity", list.profiles[2].antigravityUsesGenai, false)
     checkEqual("anthropic model is usable", list.profiles[0].isUsable, true)
     checkEqual("openai model is not usable", list.profiles[1].isUsable, false)
     checkEqual("upstream summary reads well", list.profiles[0].upstreamSummary, "claude-opus-4-8")

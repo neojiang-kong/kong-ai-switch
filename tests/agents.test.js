@@ -9,7 +9,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, writeFile, readFile, mkdir, readdir } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, mkdir, readdir, stat } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -27,8 +27,12 @@ import {
   applyAntigravityCliSettings,
   applyAntigravityEnv,
   antigravityGatewayUrl,
+  antigravityWireProtocol,
+  resolveFormatForAgent,
   antigravitySourceLine,
+  antigravityPathExportLine,
   buildAntigravityShellWrapper,
+  buildAntigravityAgyShim,
   buildAntigravityShellRcBlock,
   ensureAntigravityShellRc,
   ANTIGRAVITY_RC_BEGIN,
@@ -78,7 +82,7 @@ test("the known agents are listed with their formats", () => {
   assert.deepEqual(getAgent("codex").formats, ["openai"]);
   assert.deepEqual(getAgent("github-copilot").formats, ["openai", "anthropic"]);
   assert.deepEqual(getAgent("cursor").formats, ["openai", "anthropic"]);
-  assert.deepEqual(getAgent("antigravity").formats, ["openai"]);
+  assert.deepEqual(getAgent("antigravity").formats, ["openai", "gemini"]);
   assert.equal(getAgent("claude-code").switchable, true);
   assert.equal(getAgent("antigravity").switchable, true);
   assert.equal(getAgent("hermes").switchable, false);
@@ -839,19 +843,27 @@ test("Antigravity writes desktop settings, CLI settings, and env file", async ()
   assert.equal(result.envFile, path.join(home, ".kong-ai-switch", "antigravity-gateway.env"));
   assert.equal(result.cliFile, cliPath);
   assert.equal(result.wrapperFile, path.join(home, ".kong-ai-switch", "antigravity.sh"));
+  assert.equal(result.shimFile, path.join(home, ".kong-ai-switch", "bin", "agy"));
   assert.match(result.sourceLine, /antigravity\.sh/);
   assert.equal(result.userEnv, true);
   // Scratch homes skip shell rc unless shellRc: true.
   assert.equal(result.shellRcInstalled, false);
   assert.deepEqual(result.shellRc, []);
   assert.match(result.notice, /Quit Antigravity/);
-  assert.match(result.notice, /Add this line to ~\/\.zshrc once/);
+  assert.match(result.notice, /Add these lines to ~\/\.zshrc once/);
 
   const wrapper = await readFile(result.wrapperFile, "utf8");
   assert.match(wrapper, /agy\(\) \{/);
   assert.match(wrapper, /antigravity-gateway\.env/);
+  assert.match(wrapper, /_kas_agy_shim/);
   assert.match(wrapper, /command agy/);
-  assert.match(wrapper, /Switch installs the source line/);
+  assert.match(wrapper, /PATH prepend/);
+
+  const shim = await readFile(result.shimFile, "utf8");
+  assert.match(shim, /^#!\/bin\/sh\n/);
+  assert.match(shim, /antigravity-gateway\.env/);
+  assert.match(shim, /exec "\$REAL"/);
+  assert.equal((await stat(result.shimFile)).mode & 0o111, 0o111);
 
   const desktop = JSON.parse(await readFile(desktopPath, "utf8"));
   assert.equal(desktop.theme, "dark");
@@ -903,6 +915,7 @@ test("Antigravity shell rc install is idempotent and leaves unrelated lines alon
   const zsh1 = await readFile(zshrc, "utf8");
   assert.match(zsh1, /^# my aliases\nexport PATH=\/opt\/bin:\$PATH\n/);
   assert.match(zsh1, new RegExp(ANTIGRAVITY_RC_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(zsh1, /kong-ai-switch\/bin/);
   assert.match(zsh1, /antigravity\.sh/);
   assert.equal(zsh1.split(ANTIGRAVITY_RC_BEGIN).length - 1, 1);
 
@@ -933,8 +946,9 @@ test("Antigravity apply installs shell rc when shellRc: true", async () => {
     shellRc: true,
   });
   assert.equal(result.shellRcInstalled, true);
-  assert.match(result.notice, /Installed the agy wrapper source line/);
+  assert.match(result.notice, /Installed the agy PATH shim \+ wrapper block/);
   const zshrc = await readFile(path.join(home, ".zshrc"), "utf8");
+  assert.match(zshrc, /kong-ai-switch\/bin/);
   assert.match(zshrc, /antigravity\.sh/);
 
   const again = await applyToAgent("antigravity", openaiProfile, {
@@ -955,6 +969,30 @@ test("Antigravity shell rc skips when the exact source line already exists", asy
   const results = await ensureAntigravityShellRc({ home });
   assert.equal(results[0].action, "unchanged");
   assert.doesNotMatch(await readFile(path.join(home, ".zshrc"), "utf8"), new RegExp(ANTIGRAVITY_RC_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+});
+
+test("Antigravity shell rc upgrades an outdated managed block with PATH prepend", async () => {
+  const home = await scratchHome();
+  const zshrc = path.join(home, ".zshrc");
+  const oldBlock = [
+    ANTIGRAVITY_RC_BEGIN,
+    antigravitySourceLine(home),
+    "# <<< kong-ai-switch antigravity (managed) <<<",
+    "",
+  ].join("\n");
+  await writeFile(zshrc, `# keep me\n${oldBlock}`, "utf8");
+
+  const results = await ensureAntigravityShellRc({ home });
+  assert.equal(results[0].action, "updated");
+  const next = await readFile(zshrc, "utf8");
+  assert.match(next, /^# keep me\n/);
+  assert.match(next, /export PATH="\$HOME\/\.kong-ai-switch\/bin:\$PATH"/);
+  assert.match(next, /antigravity\.sh/);
+  assert.equal(next.split(ANTIGRAVITY_RC_BEGIN).length - 1, 1);
+  assert.equal(next, `# keep me\n${buildAntigravityShellRcBlock(home)}`);
+
+  const again = await ensureAntigravityShellRc({ home });
+  assert.equal(again[0].action, "unchanged");
 });
 
 test("Antigravity key-auth puts the credential in customHeaders / AGY_LLM_GATEWAY_HEADERS", async () => {
@@ -990,6 +1028,98 @@ test("Antigravity key-auth puts the credential in customHeaders / AGY_LLM_GATEWA
 
   assert.equal(calls[0].AGY_LLM_GATEWAY_API_KEY, "kong-ai-gateway");
   assert.equal(calls[0].AGY_LLM_GATEWAY_HEADERS, "X-API-Key: kong-consumer-key");
+});
+
+const geminiProfile = {
+  name: "gemini-2.5-pro",
+  displayName: "Gemini 2.5 Pro",
+  format: "gemini",
+  formats: ["gemini"],
+  baseUrl: "http://localhost:8000/v1beta",
+  clientModelId: "gemini-2.5-pro",
+  targets: [{ model: "gemini-2.5-pro", provider: "vertex", providerType: "gemini" }],
+  requiresAuth: true,
+  auth: { required: true, preferred: { kind: "key-auth", header: "apikey" } },
+};
+
+test("Antigravity can call gemini-only models; dual openai+gemini keeps openai", () => {
+  assert.equal(agentSupportsFormat("antigravity", ["gemini"]), true);
+  assert.equal(resolveFormatForAgent("antigravity", ["gemini"]), "gemini");
+  assert.equal(resolveFormatForAgent("antigravity", ["gemini", "openai"]), "openai");
+  assert.equal(resolveFormatForAgent("antigravity", ["openai"]), "openai");
+  const { supported, unsupported } = agentsForModel(["gemini"]);
+  assert.ok(supported.some((a) => a.id === "antigravity"));
+  assert.ok(unsupported.some((a) => a.id === "codex"));
+  assert.equal(antigravityWireProtocol({ format: "gemini" }), "genai");
+  assert.equal(antigravityWireProtocol({ format: "openai" }), "openai");
+  assert.equal(antigravityGatewayUrl("http://gw/v1beta/"), "http://gw");
+});
+
+test("Antigravity gemini model writes genai wire straight to the gateway", async () => {
+  const home = await scratchHome();
+  const calls = [];
+  const result = await applyToAgent("antigravity", geminiProfile, {
+    home,
+    token: "kong-consumer-key",
+    userEnv: async (env) => {
+      calls.push(env);
+      return true;
+    },
+  });
+
+  assert.equal(result.wireProtocol, "genai");
+  assert.equal(
+    result.geminiEndpoint,
+    "http://localhost:8000/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+  );
+  assert.match(result.notice, /wireProtocol=genai/);
+  assert.doesNotMatch(result.notice, /127\.0\.0\.1|Vertex/);
+
+  const desktop = JSON.parse(await readFile(result.file, "utf8"));
+  assert.equal(desktop.gateway.wireProtocol, "genai");
+  assert.equal(desktop.gateway.url, "http://localhost:8000");
+  assert.equal(desktop.gateway.apiKey, "kong-ai-gateway");
+  assert.equal(desktop.gateway.customHeaders.apikey, "kong-consumer-key");
+  assert.deepEqual(desktop.models.list, [{ modelId: "gemini-2.5-pro" }]);
+
+  const envText = await readFile(result.envFile, "utf8");
+  assert.match(envText, /AGY_LLM_GATEWAY_URL='http:\/\/localhost:8000'/);
+  assert.match(envText, /AGY_LLM_GATEWAY_WIRE_PROTOCOL='genai'/);
+  assert.match(envText, /AGY_LLM_GATEWAY_MODELS='gemini-2.5-pro'/);
+  assert.match(envText, /AGY_LLM_GATEWAY_HEADERS='apikey: kong-consumer-key'/);
+
+  assert.equal(calls[0].AGY_LLM_GATEWAY_WIRE_PROTOCOL, "genai");
+  assert.equal(calls[0].AGY_LLM_GATEWAY_URL, "http://localhost:8000");
+
+  const status = await agentStatus("antigravity", { home });
+  assert.equal(status.wireProtocol, "genai");
+});
+
+test("Antigravity openai wire points straight at the gateway and clears a legacy proxy", async () => {
+  const home = await scratchHome();
+  const root = path.join(home, ".kong-ai-switch");
+  await mkdir(root, { recursive: true });
+  await writeFile(path.join(root, "antigravity-chat-shim.pid"), "999999\n");
+  await writeFile(path.join(root, "antigravity-chat-shim.json"), "{}\n");
+
+  const result = await applyToAgent(
+    "antigravity",
+    { ...openaiProfile, baseUrl: "http://localhost:8000/openai/v1" },
+    { home, token: "k", userEnv: false },
+  );
+  assert.equal(result.wireProtocol, "openai");
+  assert.match(result.notice, /wireProtocol=openai/);
+  assert.match(result.notice, /http:\/\/localhost:8000\/openai\/v1\/chat\/completions/);
+  assert.doesNotMatch(result.notice, /127\.0\.0\.1/);
+
+  const desktop = JSON.parse(await readFile(result.file, "utf8"));
+  assert.equal(desktop.gateway.url, "http://localhost:8000/openai");
+  assert.equal(desktop.gateway.wireProtocol, "openai");
+  const envText = await readFile(result.envFile, "utf8");
+  assert.match(envText, /AGY_LLM_GATEWAY_URL='http:\/\/localhost:8000\/openai'/);
+
+  const left = await readdir(root);
+  assert.ok(!left.some((f) => f.startsWith("antigravity-chat-shim")));
 });
 
 test("Antigravity refuses anthropic-only models", async () => {
@@ -1035,7 +1165,12 @@ test("Antigravity helpers preserve unrelated settings keys", () => {
   assert.match(applyAntigravityEnv(openaiProfile, { token: "k" }), /AGY_LLM_GATEWAY_MODELS='my-gpt'/);
   assert.doesNotMatch(applyAntigravityEnv(openaiProfile, { token: "k" }), /AGY_LLM_GATEWAY_HEADERS/);
   assert.match(antigravitySourceLine("/tmp/home"), /antigravity\.sh/);
+  assert.match(antigravityPathExportLine("/tmp/home"), /kong-ai-switch\/bin/);
   assert.match(buildAntigravityShellWrapper({ home: "/tmp/home" }), /agy\(\) \{/);
+  assert.match(buildAntigravityShellWrapper({ home: "/tmp/home" }), /_kas_agy_shim/);
+  assert.match(buildAntigravityAgyShim({ home: "/tmp/home" }), /^#!\/bin\/sh\n/);
+  assert.match(buildAntigravityAgyShim({ home: "/tmp/home" }), /exec "\$REAL"/);
+  assert.match(buildAntigravityShellRcBlock("/tmp/home"), /export PATH=/);
 });
 
 test("Antigravity launchctl sets gateway variables", async () => {

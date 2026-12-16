@@ -206,6 +206,12 @@ public struct ModelProfile: Codable, Identifiable, Hashable, Sendable {
         let wanted = Set(agentFormats.map { $0.lowercased() })
         return formats.contains { wanted.contains($0.lowercased()) }
     }
+
+    /// Antigravity prefers openai, so only gemini-without-openai uses the genai wire.
+    public var antigravityUsesGenai: Bool {
+        let lower = formats.map { $0.lowercased() }
+        return lower.contains("gemini") && !lower.contains("openai")
+    }
 }
 
 /// A gateway cached from the last sync, for the in-app picker.

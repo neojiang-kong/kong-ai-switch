@@ -14,8 +14,9 @@ const GENERATE = "generate";
 
 /**
  * Client-facing endpoint suffix per format, for the `generate` capability.
- * Anthropic-format models expose Anthropic's native Messages API; everything
- * else is normalized to the OpenAI shape.
+ * Anthropic-format models expose Anthropic's native Messages API and
+ * gemini-format models expose the native generateContent API (see
+ * `generateEndpoint`); everything else is normalized to the OpenAI shape.
  *
  * This is the path AI Gateway *serves*. It is not what we put in
  * ANTHROPIC_BASE_URL: Claude Code appends `/v1/messages` to the base URL
@@ -27,9 +28,16 @@ const GENERATE_PATH = {
   openai: "/chat/completions",
   bedrock: "/chat/completions",
   cohere: "/chat/completions",
-  gemini: "/chat/completions",
+  gemini: "/v1beta/models/{model}:streamGenerateContent",
   huggingface: "/chat/completions",
 };
+
+/** Diagnostic endpoint for a format; gemini puts the model id in the path. */
+export function generateEndpoint(baseUrl, format, modelId) {
+  const suffix = GENERATE_PATH[format] ?? GENERATE_PATH.openai;
+  return String(baseUrl ?? "").replace(/\/+$/, "") +
+    suffix.replace("{model}", encodeURIComponent(String(modelId ?? "")));
+}
 
 /**
  * Build the data plane origin for a gateway.
@@ -163,20 +171,30 @@ export function openaiReasoningUpstreamWarning(targets) {
     .filter((name) => typeof name === "string" && OPENAI_REASONING_MODEL_RE.test(name));
   if (hits.length === 0) return null;
   return (
-    `upstream ${hits.join(", ")} is an OpenAI reasoning model: Claude Code tool ` +
-    `calls via Kong Anthropic→/v1/chat/completions will 400 unless reasoning_effort ` +
-    `is forced to "none" or the target is a non-reasoning model (gpt-4o / gpt-4o-mini).`
+    `upstream ${hits.join(", ")} is an OpenAI reasoning model: tool calls on ` +
+    `/v1/chat/completions 400 unless reasoning_effort is forced to "none" or the target ` +
+    `is a non-reasoning model (gpt-4o / gpt-4o-mini). Claude Code hits this via Kong ` +
+    `Anthropic→chat and Antigravity via its OpenAI wire; prefer a Gemini-format model ` +
+    `for Antigravity.`
   );
 }
 
-/** Upstream vendor models behind a virtual AI Model, for display only. */
+/**
+ * Upstream vendor models behind a virtual AI Model, for display only.
+ * `provider` is the Model Provider entity's name; `providerType` is the
+ * driver (gemini, openai, …).
+ */
 export function upstreamTargets(model) {
   const targets = Array.isArray(model?.targets) ? model.targets : [];
-  return targets.map((t) => ({
-    model: t?.name ?? null,
-    provider: t?.provider ?? null,
-    weight: Number.isFinite(Number(t?.weight)) ? Number(t.weight) : null,
-  }));
+  return targets.map((t) => {
+    const providerType = typeof t?.config?.type === "string" ? t.config.type.toLowerCase() : null;
+    return {
+      model: t?.name ?? null,
+      provider: t?.provider ?? null,
+      providerType,
+      weight: Number.isFinite(Number(t?.weight)) ? Number(t.weight) : null,
+    };
+  });
 }
 
 /**
@@ -253,6 +271,9 @@ export function toProfile(model, gateway, options = {}) {
   const format = formats.includes("anthropic") ? "anthropic" : formats[0];
   const routePath = modelRoutePath(model);
   const claudeCode = claudeCodeCompatibility(model);
+  const targets = upstreamTargets(model);
+  const modelId = clientModelId(model);
+  const nativeGemini = formats.includes("gemini");
 
   return {
     profile: {
@@ -270,12 +291,17 @@ export function toProfile(model, gateway, options = {}) {
       format,
       // Base URL a CLI points at. The CLI appends the endpoint suffix itself.
       baseUrl: origin + routePath,
-      endpoint: origin + routePath + (GENERATE_PATH[format] ?? GENERATE_PATH.openai),
-      clientModelId: clientModelId(model),
+      endpoint: generateEndpoint(origin + routePath, format, modelId),
+      clientModelId: modelId,
       selector: modelSelector(model),
       capabilities: caps,
-      targets: upstreamTargets(model),
-      openaiReasoningWarning: openaiReasoningUpstreamWarning(upstreamTargets(model)),
+      targets,
+      /** Serves Google's native generateContent API (Antigravity genai wire). */
+      nativeGemini,
+      ...(nativeGemini
+        ? { geminiEndpoint: generateEndpoint(origin + routePath, "gemini", modelId) }
+        : {}),
+      openaiReasoningWarning: openaiReasoningUpstreamWarning(targets),
       policies: Array.isArray(model?.policies) ? model.policies : [],
       labels: model?.labels ?? {},
       requiresAuth: modelRequiresAuth(model),

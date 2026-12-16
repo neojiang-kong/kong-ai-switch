@@ -152,3 +152,65 @@ export async function stopCodexResponsesShim({ home = homedir() } = {}) {
     /* ignore */
   }
 }
+
+const LEGACY_ANTIGRAVITY_PROXY_PORT = 17833;
+const LEGACY_ANTIGRAVITY_PROXY_SCRIPT = "antigravityChatShim.js";
+
+/** Pids listening on a local TCP port whose command line runs `script`. */
+async function listenersRunning(port, script) {
+  const run = (cmd, args) =>
+    new Promise((resolve) => {
+      const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"] });
+      let out = "";
+      child.stdout.on("data", (d) => (out += d));
+      child.on("error", () => resolve(""));
+      child.on("close", () => resolve(out));
+    });
+  const pids = (await run("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"]))
+    .split(/\s+/)
+    .map(Number)
+    .filter((n) => Number.isFinite(n) && n > 0);
+  const hits = [];
+  for (const pid of pids) {
+    const cmdline = await run("ps", ["-o", "command=", "-p", String(pid)]);
+    if (cmdline.includes(script)) hits.push(pid);
+  }
+  return hits;
+}
+
+/**
+ * Stop and forget the local Antigravity proxy that 0.2.22 pre-releases ran.
+ * Antigravity now always talks straight to Kong; nothing here starts a proxy.
+ * The port sweep only runs for the real home, since it is machine-wide.
+ */
+export async function stopLegacyAntigravityProxy({ home = homedir() } = {}) {
+  const root = path.join(home, ".kong-ai-switch");
+  const pidFile = path.join(root, "antigravity-chat-shim.pid");
+  const configFile = path.join(root, "antigravity-chat-shim.json");
+  const pids = new Set();
+  const pid = await readPid(pidFile);
+  if (pid && pidAlive(pid)) pids.add(pid);
+  if (home === homedir()) {
+    for (const p of await listenersRunning(
+      LEGACY_ANTIGRAVITY_PROXY_PORT,
+      LEGACY_ANTIGRAVITY_PROXY_SCRIPT,
+    )) {
+      pids.add(p);
+    }
+  }
+  for (const p of pids) {
+    try {
+      process.kill(p, "SIGTERM");
+    } catch {
+      /* ignore */
+    }
+  }
+  for (const f of [pidFile, configFile]) {
+    try {
+      await unlink(f);
+    } catch {
+      /* ignore */
+    }
+  }
+  return { stopped: [...pids] };
+}

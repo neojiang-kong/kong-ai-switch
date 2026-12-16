@@ -21,6 +21,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { authWithKind } from "../kong/auth.js";
+import { generateEndpoint } from "../kong/models.js";
 import {
   ATTRIBUTION_HEADERS,
   CODEX_BRANCH_ENV,
@@ -39,7 +40,7 @@ import {
   clearModelPicker,
   CONFLICTING_MODEL_PICKER_ENV_KEYS,
 } from "./modelPicker.js";
-import { ensureCodexResponsesShim } from "../proxy/shimControl.js";
+import { ensureCodexResponsesShim, stopLegacyAntigravityProxy } from "../proxy/shimControl.js";
 
 /** Local Claude Desktop 3P configLibrary root for this OS. */
 export function claudeDesktopLibraryDir(home = homedir()) {
@@ -186,8 +187,11 @@ export const AGENTS = {
   /**
    * Google Antigravity (desktop app + CLI `agy`).
    *
-   * Enterprise gateway mode with OpenAI Chat Completions wire protocol:
-   * desktop reads ~/.antigravity/settings.json; CLI also needs AGY_LLM_GATEWAY_*
+   * Enterprise gateway mode. OpenAI Chat Completions wire for openai-format
+   * models; native Gemini (wireProtocol "genai") for gemini-only models.
+   * Both wires call the Kong route directly; no local proxy. openai is listed
+   * first so dual-format models keep the OpenAI wire existing users run on.
+   * Desktop reads ~/.antigravity/settings.json; CLI also needs AGY_LLM_GATEWAY_*
    * (env file + launchctl on macOS so a Dock launch sees them) and
    * ~/.gemini/antigravity-cli/settings.json `model` without modelProvider.
    * Consumer Gemini.app is a different product and is ignored.
@@ -197,11 +201,13 @@ export const AGENTS = {
     id: "antigravity",
     name: "Antigravity",
     vendor: "google",
-    formats: ["openai"],
+    formats: ["openai", "gemini"],
     kind: "antigravity-gateway",
     configPath: (home) => path.join(home, ".antigravity", "settings.json"),
     envPath: (home) => path.join(home, ".kong-ai-switch", "antigravity-gateway.env"),
     wrapperPath: (home) => path.join(home, ".kong-ai-switch", "antigravity.sh"),
+    /** PATH shim so `agy` on PATH always loads gateway env (absolute ~/.local/bin/agy still bypasses). */
+    shimPath: (home) => path.join(home, ".kong-ai-switch", "bin", "agy"),
     cliSettingsPath: (home) => path.join(home, ".gemini", "antigravity-cli", "settings.json"),
     ownedKeys: [
       "gateway",
@@ -399,15 +405,17 @@ export function agentsForModel(formatOrFormats) {
 }
 
 /** Atomic write, preserving the file's mode when it already exists. */
-async function writeAtomic(file, body) {
+async function writeAtomic(file, body, { mode: modeOverride } = {}) {
   const dir = path.dirname(file);
   await mkdir(dir, { recursive: true });
 
-  let mode;
-  try {
-    mode = (await stat(file)).mode & 0o777;
-  } catch {
-    mode = 0o600; // May hold a token.
+  let mode = modeOverride;
+  if (mode == null) {
+    try {
+      mode = (await stat(file)).mode & 0o777;
+    } catch {
+      mode = 0o600; // May hold a token.
+    }
   }
 
   const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`);
@@ -1582,8 +1590,16 @@ async function statusCursorLocal(agent, { home }) {
 }
 
 // ---------------------------------------------------------------------------
-// Google Antigravity (desktop + CLI enterprise gateway, OpenAI wire)
+// Google Antigravity (desktop + CLI enterprise gateway, OpenAI or genai wire)
 // ---------------------------------------------------------------------------
+
+/**
+ * Antigravity wire protocol for a bound profile: "genai" (native Gemini
+ * generateContent) when Switch resolved the gemini format, else "openai".
+ */
+export function antigravityWireProtocol(profile) {
+  return String(profile?.format ?? "").toLowerCase() === "gemini" ? "genai" : "openai";
+}
 
 /** Env vars Antigravity CLI / Dock-launched app read for enterprise gateway mode. */
 export const ANTIGRAVITY_GATEWAY_VARS = Object.freeze([
@@ -1598,13 +1614,14 @@ export const ANTIGRAVITY_GATEWAY_VARS = Object.freeze([
 const ANTIGRAVITY_CREDENTIAL_HEADER_NAMES = new Set(["authorization", "apikey", "x-api-key"]);
 
 /**
- * Base URL Antigravity should call. OpenAI wire posts to `${url}/v1/chat/completions`,
- * so a Kong route that already ends in `/v1` is trimmed to avoid `/v1/v1/...`.
+ * Base URL Antigravity should call. OpenAI wire posts to `${url}/v1/chat/completions`
+ * and genai wire to `${url}/v1beta/models/…`, so a Kong route that already ends
+ * in `/v1` or `/v1beta` is trimmed to avoid doubling the version segment.
  */
 export function antigravityGatewayUrl(baseUrl) {
-  let url = String(baseUrl ?? "").replace(/\/+$/, "");
-  if (/\/v1$/i.test(url)) url = url.replace(/\/v1$/i, "");
-  return url;
+  return String(baseUrl ?? "")
+    .replace(/\/+$/, "")
+    .replace(/\/v1(beta)?$/i, "");
 }
 
 /**
@@ -1669,7 +1686,7 @@ export function applyAntigravityDesktopSettings(settings, profile, { token } = {
     enabled: true,
     url,
     apiKey: keyAuthHeader && token ? "kong-ai-gateway" : key,
-    wireProtocol: "openai",
+    wireProtocol: antigravityWireProtocol(profile),
   };
   if (Object.keys(customHeaders).length) {
     next.gateway.customHeaders = customHeaders;
@@ -1706,11 +1723,11 @@ export function applyAntigravityEnv(profile, { token } = {}) {
     BEGIN,
     "# Point Google Antigravity (desktop + agy CLI) at Kong AI Gateway.",
     "# Desktop also reads ~/.antigravity/settings.json; CLI needs these vars.",
-    "# Prefer: source ~/.kong-ai-switch/antigravity.sh (agy wrapper) once from ~/.zshrc.",
+    "# Prefer: PATH shim via ~/.zshrc (export PATH=…/bin + source antigravity.sh).",
     `# Usage:  source ~/.kong-ai-switch/antigravity-gateway.env && agy`,
     `export AGY_LLM_GATEWAY_URL=${shellQuote(url)}`,
     `export AGY_LLM_GATEWAY_API_KEY=${shellQuote(apiKey)}`,
-    `export AGY_LLM_GATEWAY_WIRE_PROTOCOL=${shellQuote("openai")}`,
+    `export AGY_LLM_GATEWAY_WIRE_PROTOCOL=${shellQuote(antigravityWireProtocol(profile))}`,
     `export AGY_LLM_GATEWAY_MODELS=${shellQuote(modelId)}`,
   ];
   // Antigravity sends API_KEY as Bearer; Kong key-auth needs apikey / X-API-Key.
@@ -1729,7 +1746,7 @@ function antigravityGatewayEnvObject(profile, { token } = {}) {
   const env = {
     AGY_LLM_GATEWAY_URL: antigravityGatewayUrl(profile.baseUrl),
     AGY_LLM_GATEWAY_API_KEY: keyAuthHeader && token ? "kong-ai-gateway" : key,
-    AGY_LLM_GATEWAY_WIRE_PROTOCOL: "openai",
+    AGY_LLM_GATEWAY_WIRE_PROTOCOL: antigravityWireProtocol(profile),
     AGY_LLM_GATEWAY_MODELS: String(profile.clientModelId ?? ""),
   };
   if (keyAuthHeader && token) {
@@ -1738,14 +1755,27 @@ function antigravityGatewayEnvObject(profile, { token } = {}) {
   return env;
 }
 
+/** Dir prepended to PATH so the managed `agy` shim wins over ~/.local/bin/agy. */
+export function antigravityBinDir(home = homedir()) {
+  return path.join(home, ".kong-ai-switch", "bin");
+}
+
+/** Portable `$HOME/...` path display for shell snippets. */
+function antigravityHomeDisplay(file, home = homedir()) {
+  return file.startsWith(home) ? `"$HOME${file.slice(home.length)}"` : JSON.stringify(file);
+}
+
 /** One-time shell line so every `agy` picks up Kong gateway env (Codex attribution pattern). */
 export function antigravitySourceLine(home = homedir()) {
   const file = path.join(home, ".kong-ai-switch", "antigravity.sh");
-  // Prefer $HOME so the line is portable across machines.
-  const display = file.startsWith(home)
-    ? `"$HOME${file.slice(home.length)}"`
-    : JSON.stringify(file);
-  return `[ -f ${display} ] && source ${display}`;
+  return `[ -f ${antigravityHomeDisplay(file, home)} ] && source ${antigravityHomeDisplay(file, home)}`;
+}
+
+/** Prepend Switch's bin dir so PATH lookups hit the env-loading `agy` shim. */
+export function antigravityPathExportLine(home = homedir()) {
+  const bin = antigravityBinDir(home);
+  const display = bin.startsWith(home) ? `$HOME${bin.slice(home.length)}` : bin;
+  return `export PATH="${display}:$PATH"`;
 }
 
 /** Markers for the managed Antigravity block appended to shell rc files. */
@@ -1754,15 +1784,22 @@ export const ANTIGRAVITY_RC_END = "# <<< kong-ai-switch antigravity (managed) <<
 
 /** Managed block written into ~/.zshrc (and ~/.bashrc when present). */
 export function buildAntigravityShellRcBlock(home = homedir()) {
-  return [ANTIGRAVITY_RC_BEGIN, antigravitySourceLine(home), ANTIGRAVITY_RC_END, ""].join("\n");
+  return [
+    ANTIGRAVITY_RC_BEGIN,
+    antigravityPathExportLine(home),
+    antigravitySourceLine(home),
+    ANTIGRAVITY_RC_END,
+    "",
+  ].join("\n");
 }
 
 /**
- * Idempotently append the Antigravity wrapper source line to shell rc files.
+ * Idempotently install/upgrade the Antigravity PATH + wrapper block in shell rc files.
  *
  * - Always targets ~/.zshrc (creates the file when missing).
  * - Targets ~/.bashrc only when that file already exists (no new bashrc for zsh-only users).
- * - Skips when the managed marker or the exact source line is already present.
+ * - Replaces an outdated managed block (e.g. missing PATH prepend) in place.
+ * - Skips when a manual source line exists without markers (do not fight hand-edits).
  * - Never rewrites or removes unrelated lines.
  */
 export async function ensureAntigravityShellRc({ home = homedir(), sourceLine } = {}) {
@@ -1772,6 +1809,9 @@ export async function ensureAntigravityShellRc({ home = homedir(), sourceLine } 
     { name: ".zshrc", create: true },
     { name: ".bashrc", create: false },
   ];
+  const blockPattern = new RegExp(
+    `${ANTIGRAVITY_RC_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\s\\S]*?${ANTIGRAVITY_RC_END.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n?`,
+  );
   const results = [];
   for (const target of targets) {
     const file = path.join(home, target.name);
@@ -1787,7 +1827,17 @@ export async function ensureAntigravityShellRc({ home = homedir(), sourceLine } 
         continue;
       }
     }
-    if (text.includes(ANTIGRAVITY_RC_BEGIN) || text.includes(line)) {
+    if (text.includes(ANTIGRAVITY_RC_BEGIN)) {
+      const next = text.replace(blockPattern, block);
+      if (next === text) {
+        results.push({ file, action: "unchanged" });
+        continue;
+      }
+      await writeAtomic(file, next);
+      results.push({ file, action: "updated" });
+      continue;
+    }
+    if (text.includes(line)) {
       results.push({ file, action: "unchanged" });
       continue;
     }
@@ -1799,31 +1849,88 @@ export async function ensureAntigravityShellRc({ home = homedir(), sourceLine } 
 }
 
 /**
+ * PATH shim at ~/.kong-ai-switch/bin/agy: always source gateway env, then exec
+ * the real `agy` found later on PATH. Absolute ~/.local/bin/agy still bypasses
+ * this; shell rc prepends this bin so bare `agy` and PATH-based tools hit it.
+ */
+export function buildAntigravityAgyShim({ home = homedir() } = {}) {
+  const envFile = path.join(home, ".kong-ai-switch", "antigravity-gateway.env");
+  const envDisplay = antigravityHomeDisplay(envFile, home);
+  return [
+    "#!/bin/sh",
+    "# >>> kong-ai-switch (managed) >>>",
+    "# Antigravity CLI → Kong AI Gateway. Rewritten on every",
+    "# `kong-ai-switch use --agent antigravity`. Do not edit.",
+    "#",
+    "# This PATH shim loads AGY_LLM_GATEWAY_* then execs the real agy binary.",
+    "# Shell rc prepends ~/.kong-ai-switch/bin so `agy` hits this file first.",
+    "",
+    `ENV_FILE=${envDisplay}`,
+    'if [ -f "$ENV_FILE" ]; then',
+    "  set -a",
+    "  # shellcheck disable=SC1090",
+    '  . "$ENV_FILE"',
+    "  set +a",
+    "fi",
+    "",
+    'SELF_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)',
+    'REAL=""',
+    "OLD_IFS=$IFS",
+    "IFS=:",
+    "for dir in $PATH; do",
+    '  [ -n "$dir" ] || continue',
+    '  case "$dir" in',
+    '    "$SELF_DIR") continue ;;',
+    "  esac",
+    '  if [ -x "$dir/agy" ] && [ ! -d "$dir/agy" ]; then',
+    '    REAL="$dir/agy"',
+    "    break",
+    "  fi",
+    "done",
+    "IFS=$OLD_IFS",
+    'if [ -z "$REAL" ]; then',
+    '  echo "kong-ai-switch: agy binary not found on PATH (outside ~/.kong-ai-switch/bin)" >&2',
+    "  exit 127",
+    "fi",
+    'exec "$REAL" "$@"',
+    "# <<< kong-ai-switch (managed) <<<",
+    "",
+  ].join("\n");
+}
+
+/**
  * Sourceable bash/zsh file defining `agy()` so each CLI launch loads the managed
- * gateway env. Terminal does not inherit launchctl vars; without this (or a
- * manual `source …/antigravity-gateway.env`), agy stays on Google's model catalog.
+ * gateway env. Prefers the PATH shim when present; otherwise sources the env
+ * file and invokes the real binary. Terminal does not inherit launchctl vars.
  */
 export function buildAntigravityShellWrapper({ home = homedir() } = {}) {
   const envFile = path.join(home, ".kong-ai-switch", "antigravity-gateway.env");
-  const envDisplay = envFile.startsWith(home)
-    ? `"$HOME${envFile.slice(home.length)}"`
-    : JSON.stringify(envFile);
+  const envDisplay = antigravityHomeDisplay(envFile, home);
+  const shimFile = path.join(home, ".kong-ai-switch", "bin", "agy");
+  const shimDisplay = antigravityHomeDisplay(shimFile, home);
   return [
     "# >>> kong-ai-switch (managed) >>>",
     "# Antigravity CLI → Kong AI Gateway. Rewritten on every",
     "# `kong-ai-switch use --agent antigravity`. Do not edit.",
     "#",
-    "# Switch installs the source line below into ~/.zshrc when missing",
+    "# Switch installs PATH prepend + this source into ~/.zshrc when missing",
     "# (and ~/.bashrc when that file already exists):",
+    `#   ${antigravityPathExportLine(home)}`,
     `#   ${antigravitySourceLine(home)}`,
     "#",
-    "# Then `agy` loads AGY_LLM_GATEWAY_* from the env file before the real binary.",
+    "# Prefer the PATH shim (works for PATH-based `agy`). Absolute",
+    "# ~/.local/bin/agy bypasses both the function and the shim — use bare `agy`.",
     "",
     "agy() {",
+    `  local _kas_agy_shim=${shimDisplay}`,
+    '  if [ -x "$_kas_agy_shim" ]; then',
+    '    "$_kas_agy_shim" "$@"',
+    "    return $?",
+    "  fi",
     `  local _kas_agy_env=${envDisplay}`,
     '  if [ -f "$_kas_agy_env" ]; then',
     "    set -a",
-    '    # shellcheck disable=SC1090',
+    "    # shellcheck disable=SC1090",
     '    . "$_kas_agy_env"',
     "    set +a",
     "  fi",
@@ -1840,17 +1947,32 @@ function antigravityNotice({
   envFile,
   cliFile,
   wrapperFile,
+  shimFile,
   sourceLine,
   shellRc,
+  wireProtocol = "openai",
+  gatewayUrl,
+  geminiEndpoint,
 }) {
-  const lines = [
-    "Antigravity uses enterprise gateway mode with OpenAI Chat Completions (wireProtocol=openai).",
+  const lines =
+    wireProtocol === "genai"
+      ? [
+          "Antigravity uses enterprise gateway mode with native Gemini (wireProtocol=genai), straight to Kong AI Gateway.",
+          ...(geminiEndpoint ? [`Requests go to ${geminiEndpoint}?alt=sse.`] : []),
+        ]
+      : [
+          "Antigravity uses enterprise gateway mode with OpenAI Chat Completions (wireProtocol=openai), straight to Kong AI Gateway.",
+          ...(gatewayUrl ? [`Requests go to ${gatewayUrl}/v1/chat/completions.`] : []),
+          "The model pool must accept tools on Chat Completions; OpenAI reasoning models (gpt-5.6-luna, gpt-6.2-sol) reject tools + reasoning_effort there. Prefer Gemini-format models for Antigravity.",
+        ];
+  lines.push(
     "Quit Antigravity.app completely and open it again (Dock launches need the launchctl vars).",
     `Desktop settings: ${file}`,
     `CLI settings: ${cliFile}`,
     `CLI env: ${envFile}`,
+    `CLI PATH shim: ${shimFile}`,
     `CLI wrapper: ${wrapperFile}`,
-  ];
+  );
   if (userEnv) {
     lines.push(
       "Set AGY_LLM_GATEWAY_* for this macOS user session with launchctl. They clear at logout; the next switch sets them again.",
@@ -1858,34 +1980,58 @@ function antigravityNotice({
   }
   lines.push(
     "agy CLI does not read desktop settings alone — it needs AGY_LLM_GATEWAY_* in the process environment.",
+    "Use bare `agy` (PATH shim) rather than an absolute path to ~/.local/bin/agy.",
   );
-  const written = (shellRc ?? []).filter((r) => r.action === "appended" || r.action === "created");
+  const written = (shellRc ?? []).filter(
+    (r) => r.action === "appended" || r.action === "created" || r.action === "updated",
+  );
   const present = (shellRc ?? []).filter((r) => r.action === "unchanged");
   if (written.length) {
+    const updated = written.filter((r) => r.action === "updated");
+    const installed = written.filter((r) => r.action !== "updated");
+    if (installed.length) {
+      lines.push(
+        `Installed the agy PATH shim + wrapper block in ${installed.map((r) => r.file).join(", ")}.`,
+      );
+    }
+    if (updated.length) {
+      lines.push(
+        `Updated the agy PATH shim + wrapper block in ${updated.map((r) => r.file).join(", ")}.`,
+      );
+    }
     lines.push(
-      `Installed the agy wrapper source line in ${written.map((r) => r.file).join(", ")}.`,
       "Open a new terminal (or `source ~/.zshrc`) so `agy` picks it up. Later switches do not need this again.",
     );
   } else if (present.length) {
     lines.push(
-      `agy wrapper source line already present in ${present.map((r) => r.file).join(", ")}.`,
-      "Open a new terminal if this shell was started before that line was added.",
+      `agy PATH shim + wrapper block already present in ${present.map((r) => r.file).join(", ")}.`,
+      "Open a new terminal if this shell was started before that block was added.",
     );
   } else {
     lines.push(
-      "Add this line to ~/.zshrc once, then open a new terminal (not needed for every switch):",
+      "Add these lines to ~/.zshrc once, then open a new terminal (not needed for every switch):",
+      `  ${antigravityPathExportLine()}`,
       `  ${sourceLine}`,
     );
   }
   return lines.join("\n");
 }
 
-async function applyAntigravityGateway(agent, profile, { token, home, userEnv, shellRc }) {
+async function applyAntigravityGateway(
+  agent,
+  profile,
+  { token, home, userEnv, shellRc },
+) {
   const file = agent.configPath(home);
   const envFile = agent.envPath(home);
   const cliFile = agent.cliSettingsPath(home);
   const wrapperFile = agent.wrapperPath(home);
+  const shimFile = agent.shimPath(home);
   const key = token || "kong-ai-gateway";
+
+  const gatewayUrl = antigravityGatewayUrl(profile.baseUrl);
+  const wireProtocol = antigravityWireProtocol(profile);
+  await stopLegacyAntigravityProxy({ home }).catch(() => {});
 
   const { settings, existed } = await readJsonSettings(file);
   const nextDesktop = applyAntigravityDesktopSettings(settings, profile, { token: key });
@@ -1897,6 +2043,7 @@ async function applyAntigravityGateway(agent, profile, { token, home, userEnv, s
 
   await writeAtomic(envFile, applyAntigravityEnv(profile, { token: key }));
   await writeAtomic(wrapperFile, buildAntigravityShellWrapper({ home }));
+  await writeAtomic(shimFile, buildAntigravityAgyShim({ home }), { mode: 0o755 });
 
   const env = antigravityGatewayEnvObject(profile, { token: key });
   const enableUserEnv = userEnv !== undefined ? userEnv !== false : home === homedir();
@@ -1919,9 +2066,13 @@ async function applyAntigravityGateway(agent, profile, { token, home, userEnv, s
   }
 
   const shellRcInstalled = shellRcResults.some(
-    (r) => r.action === "appended" || r.action === "created",
+    (r) => r.action === "appended" || r.action === "created" || r.action === "updated",
   );
   const shellRcAlready = !shellRcInstalled && shellRcResults.some((r) => r.action === "unchanged");
+  const geminiEndpoint =
+    wireProtocol === "genai"
+      ? generateEndpoint(gatewayUrl, "gemini", profile.clientModelId)
+      : null;
 
   return {
     agent: agent.id,
@@ -1929,6 +2080,9 @@ async function applyAntigravityGateway(agent, profile, { token, home, userEnv, s
     envFile,
     cliFile,
     wrapperFile,
+    shimFile,
+    wireProtocol,
+    ...(geminiEndpoint ? { geminiEndpoint } : {}),
     sourceLine,
     shellRc: shellRcResults,
     shellRcInstalled,
@@ -1941,8 +2095,12 @@ async function applyAntigravityGateway(agent, profile, { token, home, userEnv, s
       envFile,
       cliFile,
       wrapperFile,
+      shimFile,
       sourceLine,
       shellRc: shellRcResults,
+      wireProtocol,
+      gatewayUrl,
+      geminiEndpoint,
     }),
   };
 }
@@ -1967,6 +2125,7 @@ async function statusAntigravityGateway(agent, { home }) {
     configured: Boolean(enabled && (baseUrl || model)),
     baseUrl,
     model,
+    wireProtocol: typeof gateway.wireProtocol === "string" ? gateway.wireProtocol : null,
     hasToken: Boolean(gateway.apiKey),
     envFile: agent.envPath(home),
   };

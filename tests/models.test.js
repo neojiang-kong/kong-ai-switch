@@ -120,6 +120,43 @@ test("an openai-format model maps to /chat/completions", () => {
   assert.equal(profile.endpoint, "http://localhost:8000/openai/chat/completions");
 });
 
+test("a gemini-format model maps to the native streamGenerateContent endpoint", () => {
+  const geminiModel = {
+    ...claudeModel,
+    name: "gemini-2.5-pro",
+    formats: [{ type: "gemini" }],
+    config: { route: { paths: ["/"], strip_path: true } },
+    targets: [
+      {
+        name: "gemini-2.5-pro",
+        provider: "vertex",
+        weight: 100,
+        config: {
+          type: "gemini",
+          gcp_environment: { api_endpoint: "aiplatform.googleapis.com", location_id: "global", project_id: "p" },
+        },
+      },
+    ],
+  };
+  const { profile } = toProfile(geminiModel, gateway);
+  assert.equal(profile.format, "gemini");
+  assert.deepEqual(profile.formats, ["gemini"]);
+  assert.equal(profile.baseUrl, "http://localhost:8000");
+  assert.equal(
+    profile.endpoint,
+    "http://localhost:8000/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+  );
+  assert.equal(profile.geminiEndpoint, profile.endpoint);
+  assert.equal(profile.nativeGemini, true);
+  assert.equal(profile.targets[0].providerType, "gemini");
+});
+
+test("non-gemini models are not marked native gemini", () => {
+  const { profile } = toProfile(claudeModel, gateway);
+  assert.equal(profile.nativeGemini, false);
+  assert.equal(profile.geminiEndpoint, undefined);
+});
+
 test("the client model id is the AI Model name, never the upstream id", () => {
   const { profile } = toProfile(claudeModel, gateway);
   assert.equal(profile.clientModelId, "my-claude");
@@ -198,6 +235,7 @@ test("openai reasoning upstreams warn for Claude Code tool path", () => {
   };
   const { profile } = toProfile(dual, gateway);
   assert.match(profile.openaiReasoningWarning, /gpt-5\.6-luna/);
+  assert.match(profile.openaiReasoningWarning, /Antigravity/);
 });
 
 test("disabled models are skipped", () => {

@@ -1813,7 +1813,9 @@ async function cmdUse(positional, flags) {
   const result = applied.find((a) => a.agent === "claude-code") ?? applied[0];
   if (
     profile.openaiReasoningWarning &&
-    resolvedAgents.some((a) => a.id === "claude-code" || a.id === "claude-desktop")
+    resolvedAgents.some(
+      (a) => a.id === "claude-code" || a.id === "claude-desktop" || a.id === "antigravity",
+    )
   ) {
     process.stderr.write(`Warning: ${profile.openaiReasoningWarning}\n`);
   }
@@ -1908,19 +1910,20 @@ async function cmdUse(positional, flags) {
     }
     if (a.cliFile) process.stdout.write(`Wrote ${a.cliFile}\n`);
     if (a.wrapperFile) process.stdout.write(`Wrote ${a.wrapperFile}\n`);
+    if (a.shimFile) process.stdout.write(`Wrote ${a.shimFile}\n`);
     if (a.sourceLine) {
       if (a.shellRcInstalled) {
         const files = (a.shellRc ?? [])
-          .filter((r) => r.action === "appended" || r.action === "created")
+          .filter((r) => r.action === "appended" || r.action === "created" || r.action === "updated")
           .map((r) => r.file);
         process.stdout.write(
-          `Installed agy wrapper source line in ${files.join(", ")}. Open a new terminal.\n`,
+          `Installed/updated agy PATH shim + wrapper block in ${files.join(", ")}. Open a new terminal.\n`,
         );
       } else if (a.shellRcAlready) {
-        process.stdout.write(`agy wrapper source line already present in shell rc.\n`);
+        process.stdout.write(`agy PATH shim + wrapper block already present in shell rc.\n`);
       } else {
         process.stdout.write(
-          `Add once to ~/.zshrc (or ~/.bashrc), then open a new terminal:\n  ${a.sourceLine}\n`,
+          `Add once to ~/.zshrc (or ~/.bashrc), then open a new terminal:\n  export PATH="$HOME/.kong-ai-switch/bin:$PATH"\n  ${a.sourceLine}\n`,
         );
       }
     }

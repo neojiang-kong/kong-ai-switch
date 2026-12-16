@@ -122,6 +122,7 @@ struct BrandMark: View {
             switch format.lowercased() {
             case "anthropic": return "sparkles"
             case "openai": return "circle.hexagongrid.fill"
+            case "gemini": return "g.circle.fill"
             default: return "cube.fill"
             }
         case .provider(let name):
@@ -171,6 +172,7 @@ struct BrandMark: View {
         switch format.lowercased() {
         case "anthropic": return brandColor("anthropic")
         case "openai": return brandColor("openai")
+        case "gemini": return Color(red: 0.26, green: 0.52, blue: 0.96)
         default: return .secondary
         }
     }

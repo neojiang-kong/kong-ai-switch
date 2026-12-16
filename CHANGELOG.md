@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.22
+
+### Features
+- **Antigravity: Gemini-format models.** Antigravity now speaks `openai` and `gemini`, always straight to Kong AI Gateway with no local proxy. Gemini-only Kong models use Antigravity's native Gemini wire (`wireProtocol=genai`, `/v1beta/models/{model}:streamGenerateContent`); models that also serve openai keep the OpenAI Chat Completions wire. OpenAI-format pools must accept tools on Chat Completions — OpenAI reasoning models such as gpt-5.6-luna / gpt-6.2-sol reject tools + `reasoning_effort` there — so Gemini-format models are recommended for Antigravity. Gemini profiles show the native endpoint in `models --verbose`.
+
+### Fixes
+- **Antigravity CLI env when `agy` is invoked via PATH.** Shell functions do not wrap absolute-path or some tool invocations. Switch now also writes an executable PATH shim at `~/.kong-ai-switch/bin/agy` that always sources `antigravity-gateway.env`, and upgrades the managed `~/.zshrc` / `~/.bashrc` block to `export PATH="$HOME/.kong-ai-switch/bin:$PATH"` before sourcing `antigravity.sh`. Open a new terminal after upgrading. Prefer bare `agy` over `/Users/…/.local/bin/agy`.
+
 ## 0.2.21
 
 ### Fixes

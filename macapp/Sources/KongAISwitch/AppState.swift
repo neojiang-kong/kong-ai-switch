@@ -555,7 +555,8 @@ final class AppState: ObservableObject {
                     self.credentialDesktopMode = nil
                     self.toast = self.switchToast(
                         displayName: result.displayName, agentId: agentId, agentName: agentName,
-                        attribution: result.attribution, harnessesWarning: result.harnessesWarning)
+                        attribution: result.attribution, harnessesWarning: result.harnessesWarning,
+                        model: model)
                     self.refresh()
                 }
             } catch {
@@ -633,11 +634,13 @@ final class AppState: ObservableObject {
 
     /// Public-client id for interactive OIDC (not the Kong gateway client).
     ///
-    /// Claude Desktop registers `claude-desktop` with
-    /// `http://127.0.0.1:53180/callback` — reuse that for Keycloak-style IdPs.
-    /// Microsoft Entra needs a real Application (client) ID GUID; never invent
-    /// `claude-desktop` for Entra. Entra ids live under Desktop… → Entra
-    /// client ID and are never applied to non-Entra issuers.
+    /// Keycloak `ai-demo` registers `claude-desktop` with
+    /// `http://127.0.0.1:53180/callback` — reuse that for every agent on that
+    /// realm (including Antigravity). Do not invent `kong-ai-switch`; Keycloak
+    /// returns "Client not found". Microsoft Entra needs a real Application
+    /// (client) ID GUID; never invent `claude-desktop` for Entra. Entra ids
+    /// live under Desktop… → Entra client ID and are never applied to
+    /// non-Entra issuers.
     func oidcLoginConfig(issuer: String) -> OIDCLoginConfig? {
         let prefs = desktopPrefs
         let isEntra = DesktopWriterPrefs.isEntraIssuer(issuer)
@@ -646,11 +649,17 @@ final class AppState: ObservableObject {
             clientId = stored
         } else if isEntra {
             clientId = nil
+        } else if let known = OIDCClientId.knownClientId(issuer: issuer) {
+            // ai-demo → claude-desktop, kongu → uni-portal
+            clientId = known
         } else {
             switch selectedAgentId {
-            case "claude-code", "claude-desktop": clientId = "claude-desktop"
-            case "codex": clientId = "codex"
-            default: clientId = "kong-ai-switch"
+            case "claude-code", "claude-desktop", "antigravity":
+                clientId = OIDCClientId.aiDemoClientId
+            case "codex":
+                clientId = "codex"
+            default:
+                clientId = OIDCClientId.aiDemoClientId
             }
         }
         guard let clientId else { return nil }
@@ -837,7 +846,8 @@ final class AppState: ObservableObject {
     private func switchToast(
         displayName: String, agentId: String, agentName: String,
         attribution: SwitchAttribution? = nil,
-        harnessesWarning: String? = nil
+        harnessesWarning: String? = nil,
+        model: ModelProfile? = nil
     ) -> String {
         var text: String
         if agentId == "github-copilot" {
@@ -845,7 +855,12 @@ final class AppState: ObservableObject {
         } else if agentId == "cursor" {
             text = "Now using \(displayName). Quit Cursor Private Inference completely and open it again."
         } else if agentId == "antigravity" {
-            text = "Now using \(displayName). Quit Antigravity.app and reopen. For CLI: Switch installs the agy wrapper source line in ~/.zshrc when missing — open a new terminal so `agy` picks it up."
+            text = "Now using \(displayName). Quit Antigravity.app and reopen. For CLI: open a new terminal so PATH picks up ~/.kong-ai-switch/bin/agy (avoid absolute ~/.local/bin/agy)."
+            if let model, model.antigravityUsesGenai {
+                text += " Native Gemini wire (genai), direct to Kong."
+            } else {
+                text += " OpenAI Chat Completions wire, direct to Kong; the model must accept tools on Chat Completions (Gemini-format models are recommended)."
+            }
         } else {
             text = "Now using \(displayName). Restart \(agentName)."
             if let attribution, attribution.enabled {
