@@ -50,6 +50,12 @@ SwiftUI rendering. XCUITest also lives in Xcode, so there is no way to drive the
 
 To check the UI, open the app and confirm: the panel lists your environments with the active one marked, lists models for that environment, and that choosing one updates the header. `swift run KongAISwitchChecks --live ...` first will tell you whether the data underneath is sound, which separates a UI problem from a data problem.
 
+## Auto-update (Sparkle)
+
+`Sources/KongAISwitch/AppUpdater.swift` wraps Sparkle 2 (SwiftPM binary dependency, pinned in `Package.swift`). `build-app.sh` embeds `Sparkle.framework` into `Contents/Frameworks`, drops the sandbox-only XPC services (the app is not sandboxed), adds the `@executable_path/../Frameworks` rpath, writes `SUFeedURL` / `SUPublicEDKey` / `SUEnableAutomaticChecks`, and signs inside-out (Autoupdate, Updater.app, the framework, then the app). Signing is ad-hoc unless `CODESIGN_IDENTITY` is set; Sparkle accepts ad-hoc builds because the downloaded archive is verified by its EdDSA signature. Override knobs for testing: `APP_VERSION`, `SU_FEED_URL`, `SU_PUBLIC_ED_KEY`.
+
+`scripts/verify-app.sh` checks the built bundle; `make-release.sh` signs the zip and writes the appcast. The release procedure is in the top-level README ("Cutting a release").
+
 ## macOS folder protection
 
 The app drives the `kong-ai-switch` CLI, and macOS will not let an unsigned app read `~/Documents`, `~/Desktop` or `~/Downloads`. A checkout in any of those works from your terminal but fails from the `.app` with `EPERM`.
@@ -77,7 +83,9 @@ If either is missing the app says so in the panel instead of failing silently. `
 | `Sources/KongAISwitchCore/` | Models and the CLI bridge. No SwiftUI, so it stays testable. |
 | `Sources/KongAISwitch/` | The menu bar app: `AppState` and `MenuView`. |
 | `Sources/KongAISwitchChecks/` | The check runner that stands in for `swift test`. |
-| `build-app.sh` | Assembles the `.app` bundle and ad-hoc signs it. |
+| `build-app.sh` | Assembles the `.app` bundle, embeds Sparkle and ad-hoc signs it. |
+| `make-release.sh` | Signs the release zip and writes `dist/appcast.xml`. |
+| `scripts/verify-app.sh` | Verifies a built bundle's updater wiring and signature. |
 
 ## Requirements
 

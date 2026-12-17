@@ -45,6 +45,7 @@ import {
   formatAgentsTable,
   probeCodexResponsesSupport,
   codexResponsesUnsupportedMessage,
+  codexBaseUrl,
 } from "../src/config/agents.js";
 
 const anthropicProfile = {
@@ -266,19 +267,68 @@ test("dual-format models are usable from both Claude Code and Codex", async () =
   const codexResult = await applyToAgent("codex", dual, { home });
   const text = await readFile(codexResult.file, "utf8");
   assert.match(text, /model = "claudecode"/);
-  assert.match(text, /base_url = "http:\/\/localhost:8000\/claudecode"/);
+  assert.match(text, /base_url = "http:\/\/localhost:8000\/claudecode\/v1"/);
 });
 
-test("Codex gets a managed TOML block", async () => {
+test("Codex gets a managed TOML block pointed straight at the gateway", async () => {
   const home = await scratchHome();
   const result = await applyToAgent("codex", openaiProfile, { home });
   const text = await readFile(result.file, "utf8");
 
   assert.match(text, /model_provider = "kong"/);
   assert.match(text, /model = "my-gpt"/);
-  assert.match(text, /base_url = "http:\/\/localhost:8000\/openai"/);
+  assert.match(text, /base_url = "http:\/\/localhost:8000\/openai\/v1"/);
+  assert.doesNotMatch(text, /127\.0\.0\.1/);
   assert.match(text, /wire_api = "responses"/);
   assert.match(text, /\[model_providers\.kong\]/);
+  assert.equal(result.baseUrl, "http://localhost:8000/openai/v1");
+  assert.match(result.notice, /no local proxy/);
+  assert.match(result.notice, /\/v1\/responses/);
+  assert.equal(result.responsesShim, undefined);
+});
+
+test("codexBaseUrl appends /v1 once", () => {
+  assert.equal(codexBaseUrl("http://localhost:8000/openai"), "http://localhost:8000/openai/v1");
+  assert.equal(codexBaseUrl("http://localhost:8000/openai/"), "http://localhost:8000/openai/v1");
+  assert.equal(codexBaseUrl("http://localhost:8000/openai/v1"), "http://localhost:8000/openai/v1");
+  assert.equal(codexBaseUrl("http://localhost:8000/openai/v1/"), "http://localhost:8000/openai/v1");
+});
+
+test("Codex switch clears the legacy local Responses proxy and repoints base_url", async () => {
+  const home = await scratchHome();
+  const root = path.join(home, ".kong-ai-switch");
+  await mkdir(root, { recursive: true });
+  // A live pid that is not the old proxy script must never be signalled.
+  await writeFile(path.join(root, "responses-shim.pid"), `${process.pid}\n`);
+  await writeFile(path.join(root, "responses-shim.json"), "{}\n");
+  await mkdir(path.join(home, ".codex"), { recursive: true });
+  await writeFile(
+    path.join(home, ".codex", "config.toml"),
+    [
+      "# >>> kong-ai-switch (managed) >>>",
+      'model_provider = "kong"',
+      'model = "my-gpt"',
+      "# <<< kong-ai-switch (managed) <<<",
+      "",
+      "# >>> kong-ai-switch (managed-provider) >>>",
+      "[model_providers.kong]",
+      'name = "Kong AI Gateway"',
+      'base_url = "http://127.0.0.1:17832"',
+      'wire_api = "responses"',
+      "# <<< kong-ai-switch (managed-provider) <<<",
+      "",
+    ].join("\n"),
+  );
+
+  const result = await applyToAgent("codex", openaiProfile, { home });
+  const text = await readFile(result.file, "utf8");
+  assert.match(text, /base_url = "http:\/\/localhost:8000\/openai\/v1"/);
+  assert.doesNotMatch(text, /17832/);
+  const left = await readdir(root);
+  assert.ok(!left.some((f) => f.startsWith("responses-shim")));
+
+  const status = await agentStatus("codex", { home });
+  assert.equal(status.baseUrl, "http://localhost:8000/openai/v1");
 });
 
 test("probeCodexResponsesSupport treats 401 as route present and 404 as missing", async () => {
@@ -293,6 +343,8 @@ test("probeCodexResponsesSupport treats 401 as route present and 404 as missing"
   assert.equal(ok.supportsResponses, true);
   assert.equal(ok.chatOnly, false);
   assert.equal(ok.responsesStatus, 401);
+  assert.ok(calls.includes("https://aigw.example/v1/responses"));
+  assert.ok(calls.includes("https://aigw.example/chat/completions"));
 
   const chatOnly = await probeCodexResponsesSupport("https://chat-only.example", {
     fetchImpl: async (url) => {
@@ -531,7 +583,7 @@ test("Codex rewrite removes duplicate orphan [model_providers.kong] tables", asy
   await applyToAgent("codex", keyAuthProfile, { home, token: "fresh-key" });
   const text = await readFile(path.join(home, ".codex", "config.toml"), "utf8");
   assert.equal((text.match(/\[model_providers\.kong\]/g) || []).length, 1);
-  assert.match(text, /base_url = "http:\/\/localhost:8000\/openai"/);
+  assert.match(text, /base_url = "http:\/\/localhost:8000\/openai\/v1"/);
   assert.match(text, /http_headers = \{ apikey = "fresh-key" \}/);
   assert.doesNotMatch(text, /stale-jwt/);
   assert.doesNotMatch(text, /old\.example/);

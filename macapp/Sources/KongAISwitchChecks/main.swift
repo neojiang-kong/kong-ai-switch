@@ -587,6 +587,65 @@ if let source = try? String(contentsOf: clientSource, encoding: .utf8) {
     print("  skip region sync check: \(clientSource.path) not readable")
 }
 
+// MARK: - Auto-update
+
+section("Auto-update")
+
+checkEqual("version compare: patch", UpdateConfig.compareVersions("0.2.22", "0.2.23"), .orderedAscending)
+checkEqual("version compare: numeric not lexical", UpdateConfig.compareVersions("0.2.10", "0.2.9"), .orderedDescending)
+checkEqual("version compare: trailing zero", UpdateConfig.compareVersions("1.0", "1.0.0"), .orderedSame)
+check("0.3.0 is newer than 0.2.99", UpdateConfig.isNewer("0.3.0", than: "0.2.99"))
+check("same version is not newer", !UpdateConfig.isNewer("0.2.22", than: "0.2.22"))
+check("older version is not newer", !UpdateConfig.isNewer("0.2.21", than: "0.2.22"))
+
+checkEqual("build number 0.2.22", UpdateConfig.buildNumber(forVersion: "0.2.22"), 222)
+checkEqual("build number 1.0.0", UpdateConfig.buildNumber(forVersion: "1.0.0"), 10_000)
+check("build number is monotonic across a minor bump",
+    (UpdateConfig.buildNumber(forVersion: "0.3.0") ?? 0) > (UpdateConfig.buildNumber(forVersion: "0.2.99") ?? 0))
+check("build number beats the legacy hand-numbered builds (<= 14)",
+    (UpdateConfig.buildNumber(forVersion: "0.2.23") ?? 0) > 14)
+check("build number rejects non X.Y.Z", UpdateConfig.buildNumber(forVersion: "0.2") == nil)
+check("build number rejects patch >= 100", UpdateConfig.buildNumber(forVersion: "0.2.100") == nil)
+
+checkEqual(
+    "feed URL is the latest-release appcast",
+    UpdateConfig.feedURL,
+    "https://github.com/neojiang-kong/kong-ai-switch/releases/latest/download/appcast.xml")
+checkEqual(
+    "asset URL follows the v<version> release layout",
+    UpdateConfig.assetURL(version: "0.2.23"),
+    "https://github.com/neojiang-kong/kong-ai-switch/releases/download/v0.2.23/KongAISwitch-macOS.zip")
+
+let goodKey = Data(repeating: 7, count: 32).base64EncodedString()
+let goodPlist: [String: Any] = [
+    "SUFeedURL": UpdateConfig.feedURL, "SUPublicEDKey": goodKey,
+    "CFBundleShortVersionString": "0.2.23", "CFBundleVersion": "223",
+]
+check("valid update plist has no problems", UpdateConfig.validate(infoPlist: goodPlist, publicKey: goodKey).isEmpty)
+var httpPlist = goodPlist
+httpPlist["SUFeedURL"] = "http://example.com/appcast.xml"
+check("http feed is flagged", !UpdateConfig.validate(infoPlist: httpPlist).isEmpty)
+var noKeyPlist = goodPlist
+noKeyPlist["SUPublicEDKey"] = nil
+check("missing public key is flagged", !UpdateConfig.validate(infoPlist: noKeyPlist).isEmpty)
+var badBuildPlist = goodPlist
+badBuildPlist["CFBundleVersion"] = "14"
+check("non-monotonic build number is flagged", !UpdateConfig.validate(infoPlist: badBuildPlist).isEmpty)
+
+// build-app.sh must stay in sync with the constants above and derive the
+// version from package.json rather than hardcoding it.
+let buildScript = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
+    .appendingPathComponent("../../build-app.sh")
+    .standardized
+if let script = try? String(contentsOf: buildScript, encoding: .utf8) {
+    check("build-app.sh embeds the feed URL", script.contains(UpdateConfig.feedURL))
+    check("build-app.sh writes SUPublicEDKey", script.contains("<key>SUPublicEDKey</key>"))
+    check("build-app.sh reads the version from package.json", script.contains("package.json"))
+} else {
+    print("  skip build-app.sh sync checks: \(buildScript.path) not readable")
+}
+
 // MARK: - Summary
 
 print("\n\(checks - failures)/\(checks) checks passed")

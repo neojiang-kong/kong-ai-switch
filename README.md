@@ -56,6 +56,23 @@ Environment setup in the app has a Konnect **Region** picker (Auto-detect, US, E
 
 **Requirement:** [Node.js 20+](https://nodejs.org/) (`brew install node`). The CLI ships **inside the app** — no separate checkout or `npm install` needed.
 
+### Automatic updates
+
+From the first release that includes the updater, the app keeps itself current ([Sparkle 2](https://sparkle-project.org/)):
+
+- It checks GitHub for a newer release shortly after launch and then every few hours. Open the panel and look at the bottom row: **Check for Updates…**, the current version, and two checkboxes (*Check automatically*, *Download automatically*).
+- When a background check finds a new version, the menu bar item gets a ↓ badge and the panel shows **Version X is available — Install…**. Choosing it shows the release notes and then downloads, verifies, installs and relaunches the app in one step. No re-download, no drag-to-Applications.
+- Updates are verified with an EdDSA signature before anything is installed; an archive that was altered or not signed with the Kong AI Switch release key is rejected.
+
+**The first install of an updater-enabled version is still manual** (download the zip, drag to Applications, right-click → Open the first time). Older builds cannot update themselves. After that, no more manual downloads.
+
+Things to know:
+
+- Keep the app in `/Applications` (or `~/Applications`). Running it straight out of `~/Downloads` or from the zip makes macOS "translocate" it to a read-only location, and the updater cannot replace it there; move it to Applications and reopen it.
+- The build is ad-hoc signed, not Developer ID–notarized. Updates the app downloads itself are not quarantined, so Gatekeeper does not prompt again after an update. Because the ad-hoc identity changes with each build, macOS may re-ask for folder/automation permissions after an update.
+- The bundled CLI is inside the app, so an app update updates the CLI that the app runs too. A separately installed CLI (global npm, a checkout) is not touched; update that yourself.
+- Needs network access to `github.com`. If an update fails, the app keeps running the current version; download the latest zip manually as above.
+
 To rebuild the zip yourself:
 
 ```bash
@@ -186,7 +203,7 @@ That writes `modelPicker` in `~/.claude/settings.json` (and aligns `ANTHROPIC_BA
 
 **Publish /model is Claude Code only.** Codex has no equivalent settings key — select **Codex** in the app and pick a model (or `kong-ai-switch use <model> --agent codex`).
 
-**Codex needs the OpenAI Responses API.** Current Codex builds use `wire_api = "responses"` and call `/responses` on the data plane. Chat-only gateways that only expose `/chat/completions` will 404 — enable a `/responses` route (or point Codex at an openai-format model on a gateway that already has one). `use --agent codex` probes `/responses` and refuses chat-only URLs with a clear error.
+**Codex needs the OpenAI Responses API, streamed.** Current Codex builds use `wire_api = "responses"`. Switch writes `base_url = "<route>/v1"` in `~/.codex/config.toml`, so Codex calls `<route>/v1/responses` on the data plane directly — there is no local proxy. Kong must stream that route as `text/event-stream` ending in `response.completed`; if it returns buffered JSON for `stream: true`, Codex fails with "stream closed before response.completed". Chat-only gateways that only expose `/chat/completions` will 404 — enable a `/v1/responses` route (or point Codex at an openai-format model on a gateway that already has one). `use --agent codex` probes `/v1/responses` and refuses chat-only URLs with a clear error.
 
 - Only models with an **anthropic** format are included.
 - Only models on the **same base URL** appear together — Claude Code sends one `ANTHROPIC_BASE_URL` for every `/model` choice. Path-per-model gateways still need `use` / the menu bar radio.
@@ -293,7 +310,7 @@ Your own settings and environment variables survive untouched. Writes are atomic
 
 **The model name you switch to is Kong's, not the vendor's.** An AI Model is a virtual model: `my-claude` may route to `claude-opus-4-8`, or load-balance across several providers. Send the upstream name and Kong will not route it. This tool always offers Kong's identifier, taking `config.route.model.values[0]` when an alias is set and the entity `name` otherwise.
 
-**Each agent speaks one protocol, so the model list is scoped to it.** Claude Code and Claude Desktop speak the Anthropic Messages API; Codex speaks OpenAI **Responses** (`/responses`), not chat completions alone. The same gateway can serve both, but a given AI Model is reachable only from agents matching its `formats[].type`, and Codex additionally needs `/responses` on that data plane. A model the selected agent cannot call is hidden from `list` and refused by `use`, with an explanation, rather than being offered as a switch that would 404.
+**Each agent speaks one protocol, so the model list is scoped to it.** Claude Code and Claude Desktop speak the Anthropic Messages API; Codex speaks OpenAI **Responses** (`/v1/responses`), not chat completions alone. The same gateway can serve both, but a given AI Model is reachable only from agents matching its `formats[].type`, and Codex additionally needs streaming `/v1/responses` on that data plane. A model the selected agent cannot call is hidden from `list` and refused by `use`, with an explanation, rather than being offered as a switch that would 404.
 
 The upstream vendor is unconstrained, because Kong translates: an AI Model with `formats[].type: anthropic` over a GPT-5 target works fine from Claude Code.
 
@@ -336,7 +353,41 @@ Not covered: self-hosted Kong Gateway without Konnect, where AI Models do not ex
 
 ```bash
 npm test
+cd macapp && swift run KongAISwitchChecks   # Swift checks (no Xcode needed)
 ```
+
+### Cutting a release (maintainers)
+
+The app updates itself from an `appcast.xml` attached to the **latest GitHub release** (`…/releases/latest/download/appcast.xml`). Every release must therefore ship two assets: the zip and the appcast. `v<version>` tags and the `KongAISwitch-macOS.zip` name are part of the contract; the appcast points at `…/releases/download/v<version>/KongAISwitch-macOS.zip`.
+
+```bash
+# 1. Bump "version" in package.json and add a CHANGELOG entry. build-app.sh derives
+#    CFBundleShortVersionString (X.Y.Z) and CFBundleVersion (X*10000+Y*100+Z) from it.
+# 2. Build, verify and zip the app (do not re-zip after step 3; the signature covers the exact bytes).
+macapp/build-app.sh release
+macapp/scripts/verify-app.sh
+ditto -c -k --keepParent macapp/build/KongAISwitch.app dist/KongAISwitch-macOS.zip
+# 3. EdDSA-sign the zip and write dist/appcast.xml (git-ignored; it is a release asset).
+macapp/make-release.sh
+# 4. Commit + push, then publish BOTH assets.
+gh release create v<version> dist/KongAISwitch-macOS.zip dist/appcast.xml \
+  --title "Kong AI Switch <version>" --notes-file <notes.md>
+# 5. Confirm the feed is live.
+curl -fsSL https://github.com/neojiang-kong/kong-ai-switch/releases/latest/download/appcast.xml
+```
+
+If a release already exists, attach with `gh release upload v<version> dist/KongAISwitch-macOS.zip dist/appcast.xml --clobber`. Never publish a release (or make it "latest") without `appcast.xml`: installed apps would see a 404 feed.
+
+**Signing key.** Sparkle's EdDSA private key lives in the maintainer's login Keychain (item `https://sparkle-project.org`, account `ed25519`), created by `macapp/.build/artifacts/sparkle/Sparkle/bin/generate_keys`. Only the public key (`SUPublicEDKey`, in `macapp/build-app.sh`) is committed. Back the private key up once and keep it in a password manager:
+
+```bash
+macapp/.build/artifacts/sparkle/Sparkle/bin/generate_keys -x ~/kong-ai-switch-sparkle.key   # export, then store safely and delete the file
+macapp/.build/artifacts/sparkle/Sparkle/bin/generate_keys -f ~/kong-ai-switch-sparkle.key   # import on another Mac
+```
+
+If the key is lost, installed apps cannot verify any further update and everyone must reinstall manually. `make-release.sh` refuses to sign if the key in the Keychain does not match the app's `SUPublicEDKey`.
+
+To exercise an update locally without touching GitHub, serve a signed zip and an appcast on `http://127.0.0.1`, build a test copy of the app with `SUFeedURL` pointed at it and `NSAppTransportSecurity → NSAllowsLocalNetworking` added to its Info.plist (never ship that), and use a throwaway bundle identifier so it does not share preferences with your real install.
 
 ## License
 

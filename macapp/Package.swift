@@ -4,6 +4,11 @@ import PackageDescription
 let package = Package(
     name: "KongAISwitch",
     platforms: [.macOS(.v13)],
+    dependencies: [
+        // Auto-update. Pinned to a 2.x release; resolves to Sparkle's prebuilt
+        // xcframework (a binaryTarget), so no Xcode is needed to build it.
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
+    ],
     targets: [
         // All logic lives here so it can be exercised by a plain executable.
         // `swift test` needs XCTest, which ships inside Xcode.app; this machine
@@ -13,7 +18,10 @@ let package = Package(
         // The menu bar app.
         .executableTarget(
             name: "KongAISwitch",
-            dependencies: ["KongAISwitchCore"],
+            dependencies: [
+                "KongAISwitchCore",
+                .product(name: "Sparkle", package: "Sparkle"),
+            ],
             path: "Sources/KongAISwitch",
             resources: [.process("Resources")]
         ),

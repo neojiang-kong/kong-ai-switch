@@ -8,10 +8,11 @@ import SwiftUI
 @main
 struct KongAISwitchApp: App {
     @StateObject private var state = AppState()
+    @StateObject private var updater = AppUpdater()
 
     var body: some Scene {
         MenuBarExtra {
-            MenuView(state: state)
+            MenuView(state: state, updater: updater)
         } label: {
             // Icon plus text. A bare glyph is genuinely hard to find on a
             // wide display, where the menu bar can be several feet across.
@@ -22,6 +23,10 @@ struct KongAISwitchApp: App {
                 BrandMark(kind: .kong, size: 12)
                     .frame(width: 12, height: 12)
                 Text(state.menuBarLabel)
+                if updater.availableVersion != nil {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .help("A new version of Kong AI Switch is available")
+                }
             }
             .fixedSize()
         }

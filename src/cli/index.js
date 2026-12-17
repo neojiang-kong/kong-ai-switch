@@ -73,6 +73,7 @@ import {
   notSwitchableMessage,
   probeCodexResponsesSupport,
   codexResponsesUnsupportedMessage,
+  codexBaseUrl,
 } from "../config/agents.js";
 import {
   ATTRIBUTION_AGENTS,
@@ -764,8 +765,9 @@ function stringFlag(flags, name) {
   return String(v);
 }
 
+/** Codex stores the route with `/v1` appended; treat that as the same route. */
 function sameBaseUrl(a, b) {
-  const norm = (u) => String(u ?? "").replace(/\/+$/, "");
+  const norm = (u) => String(u ?? "").replace(/\/+$/, "").replace(/\/v1$/i, "");
   return norm(a) === norm(b);
 }
 
@@ -1722,7 +1724,7 @@ async function cmdUse(positional, flags) {
     }
     if (probe.supportsResponses == null && probe.error && !flags.json) {
       process.stderr.write(
-        `Warning: could not probe ${profile.baseUrl}/responses (${probe.error}). ` +
+        `Warning: could not probe ${codexBaseUrl(profile.baseUrl)}/responses (${probe.error}). ` +
           `Codex needs the OpenAI Responses API; a chat-only gateway will 404.\n`,
       );
     }
@@ -1896,11 +1898,8 @@ async function cmdUse(positional, flags) {
   process.stdout.write("\n");
   for (const a of applied) {
     process.stdout.write(`Wrote ${a.file}${a.created ? " (created)" : ""}.\n`);
-    if (a.responsesShim?.listenUrl) {
-      process.stdout.write(
-        `Codex Responses SSE shim: ${a.responsesShim.listenUrl} → ${a.responsesShim.upstreamBaseUrl}` +
-          `${a.responsesShim.reused ? " (reused)" : ""}\n`,
-      );
+    if (a.agent === "codex" && a.baseUrl) {
+      process.stdout.write(`Codex base_url ${a.baseUrl} (calls ${a.baseUrl}/responses)\n`);
     }
     if (a.envFile) {
       process.stdout.write(`Wrote ${a.envFile}\n`);

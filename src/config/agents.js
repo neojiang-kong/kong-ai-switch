@@ -40,7 +40,7 @@ import {
   clearModelPicker,
   CONFLICTING_MODEL_PICKER_ENV_KEYS,
 } from "./modelPicker.js";
-import { ensureCodexResponsesShim, stopLegacyAntigravityProxy } from "../proxy/shimControl.js";
+import { stopLegacyAntigravityProxy, stopLegacyCodexProxy } from "./legacyProxies.js";
 
 /** Local Claude Desktop 3P configLibrary root for this OS. */
 export function claudeDesktopLibraryDir(home = homedir()) {
@@ -1215,9 +1215,9 @@ function managedCodexScope(text) {
  * Credentials live in the provider block so launching `codex` needs no shell
  * export. Key-auth: apikey in http_headers only. OIDC: experimental_bearer_token.
  */
-function applyCodexToml(existing, profile, { token, attribution, baseUrl }) {
+function applyCodexToml(existing, profile, { token, attribution }) {
   const authLines = codexAuthLines(profile, token);
-  const providerBaseUrl = baseUrl || profile.baseUrl;
+  const providerBaseUrl = codexBaseUrl(profile.baseUrl);
 
   const rootBlock = [
     CODEX_MANAGED_BEGIN,
@@ -1232,7 +1232,7 @@ function applyCodexToml(existing, profile, { token, attribution, baseUrl }) {
     `name = "Kong AI Gateway"`,
     `base_url = ${tomlString(providerBaseUrl)}`,
     // Codex 0.148+ rejects wire_api = "chat" (chat/completions removed).
-    // Requires the gateway to expose the OpenAI Responses API (/responses).
+    // Requires the gateway to stream the OpenAI Responses API (/v1/responses).
     `wire_api = "responses"`,
     // Do not fall back to ~/.codex/auth.json OpenAI login for this provider.
     `requires_openai_auth = false`,
@@ -1243,7 +1243,7 @@ function applyCodexToml(existing, profile, { token, attribution, baseUrl }) {
   ].join("\n");
 
   let rest = stripCodexManaged(existing ?? "");
-  // Scrub competitors aimed at the real gateway and at the local SSE shim.
+  // Scrub competitors aimed at the gateway route, with or without /v1.
   rest = scrubCompetingCodexProviders(rest, profile.baseUrl).trim();
   if (providerBaseUrl && providerBaseUrl !== profile.baseUrl) {
     rest = scrubCompetingCodexProviders(rest, providerBaseUrl).trim();
@@ -1303,6 +1303,17 @@ function scrubCompetingCodexProviders(section, baseUrl) {
     .join("");
 }
 
+/**
+ * Base URL Codex should call. Codex posts to `${base_url}/responses` and Kong
+ * serves the Responses API at `/v1/responses`, so append `/v1` unless the
+ * route already ends in it.
+ */
+export function codexBaseUrl(baseUrl) {
+  const trimmed = String(baseUrl ?? "").trim().replace(/\/+$/, "");
+  if (!trimmed || /\/v1$/i.test(trimmed)) return trimmed;
+  return `${trimmed}/v1`;
+}
+
 function normalizeCodexBaseUrl(url) {
   return String(url || "")
     .trim()
@@ -1312,9 +1323,10 @@ function normalizeCodexBaseUrl(url) {
 
 /**
  * Codex (0.148+) only speaks the OpenAI Responses API (`wire_api = "responses"`).
- * A chat-only data plane returns 404 on `/responses` even when `/chat/completions`
- * works. Probe both paths with a cheap POST so `use --agent codex` can fail with
- * a clear message instead of a bare Codex 404.
+ * A chat-only data plane returns 404 on `/v1/responses` even when
+ * `/chat/completions` works. Probe both paths with a cheap POST so
+ * `use --agent codex` can fail with a clear message instead of a bare Codex 404.
+ * This cannot tell whether Kong streams SSE; Codex also needs that.
  *
  * Status meanings:
  * - 404 → route missing
@@ -1337,11 +1349,11 @@ export async function probeCodexResponsesSupport(
     };
   }
 
-  async function statusFor(path) {
+  async function statusFor(url) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await fetchImpl(`${origin}${path}`, {
+      const response = await fetchImpl(url, {
         method: "POST",
         headers: { "content-type": "application/json", accept: "application/json" },
         body: "{}",
@@ -1357,8 +1369,8 @@ export async function probeCodexResponsesSupport(
   }
 
   const [responsesRaw, chatRaw] = await Promise.all([
-    statusFor("/responses"),
-    statusFor("/chat/completions"),
+    statusFor(`${codexBaseUrl(origin)}/responses`),
+    statusFor(`${origin}/chat/completions`),
   ]);
   const responsesStatus = typeof responsesRaw === "number" ? responsesRaw : null;
   const chatStatus = typeof chatRaw === "number" ? chatRaw : null;
@@ -1380,26 +1392,31 @@ export async function probeCodexResponsesSupport(
   };
 }
 
-/** Human-readable refusal when Codex would hit a chat-only / missing `/responses` gateway. */
+/** Human-readable refusal when Codex would hit a chat-only / missing `/v1/responses` gateway. */
 export function codexResponsesUnsupportedMessage(probe, { modelName } = {}) {
   const where = probe?.baseUrl || "this data plane";
   const model = modelName ? ` for "${modelName}"` : "";
   const chatHint =
     probe?.chatOnly || (probe?.chatStatus != null && probe.chatStatus !== 404)
-      ? ` This gateway answers /chat/completions (HTTP ${probe.chatStatus}) but not /responses` +
+      ? ` This gateway answers /chat/completions (HTTP ${probe.chatStatus}) but not /v1/responses` +
         (probe?.responsesStatus != null ? ` (HTTP ${probe.responsesStatus})` : "") +
         "."
       : probe?.responsesStatus != null
-        ? ` Probe of ${where}/responses returned HTTP ${probe.responsesStatus}.`
+        ? ` Probe of ${codexBaseUrl(where)}/responses returned HTTP ${probe.responsesStatus}.`
         : "";
   return (
-    `Codex requires the OpenAI Responses API (/responses) on the data plane` +
+    `Codex requires the OpenAI Responses API (/v1/responses, streamed as SSE) on the data plane` +
     `${model}.${chatHint} ` +
-    `Switch to an environment whose openai model exposes /responses ` +
-    `(for example Neo Demo on aigw.duoj.au — chat-only hosted DPs will 404), ` +
-    `or enable a /responses route on ${where}.`
+    `Switch to an environment whose openai model exposes /v1/responses ` +
+    `(chat-only hosted DPs will 404), or enable a streaming /v1/responses route on ${where}.`
   );
 }
+
+/** Shown after a Codex switch: there is no local proxy to fix buffered replies. */
+export const CODEX_STREAMING_NOTICE =
+  "Codex talks straight to Kong (no local proxy). It needs Kong to stream " +
+  "/v1/responses as text/event-stream ending in response.completed; a buffered " +
+  "JSON reply makes Codex fail with \"stream closed before response.completed\".";
 
 /** Auth lines for a Codex provider: no KONG_AI_TOKEN export required. */
 function codexAuthLines(profile, token) {
@@ -2162,8 +2179,6 @@ export async function applyToAgent(
     userEnv,
     /** Antigravity: install managed source line into ~/.zshrc when missing. */
     shellRc,
-    /** When true (default), Codex is pointed at a local SSE shim. */
-    responsesShim = process.env.KONG_AI_SWITCH_RESPONSES_SHIM !== "0",
   } = {},
 ) {
   const agent = getAgent(agentId);
@@ -2221,37 +2236,15 @@ export async function applyToAgent(
       existed = false;
     }
     const record = readAttribution(attribution, "codex");
-    // Many Kong DPs return buffered JSON for stream:true /responses; Codex
-    // needs SSE ending in response.completed. Route via a local adapter.
-    let shimInfo = null;
-    let providerBaseUrl = bound.baseUrl;
-    if (responsesShim) {
-      shimInfo = await ensureCodexResponsesShim(bound.baseUrl, { home });
-      providerBaseUrl = shimInfo.listenUrl;
-    }
-    await writeAtomic(
-      file,
-      applyCodexToml(existing, bound, {
-        token,
-        attribution: record,
-        baseUrl: providerBaseUrl,
-      }),
-    );
+    await stopLegacyCodexProxy({ home }).catch(() => {});
+    await writeAtomic(file, applyCodexToml(existing, bound, { token, attribution: record }));
     const wrapper = await writeAttributionWrapper(record, { home, environment, agentId: "codex" });
     return {
       agent: agent.id,
       file,
       created: !existed,
-      ...(shimInfo
-        ? {
-            responsesShim: {
-              listenUrl: shimInfo.listenUrl,
-              upstreamBaseUrl: shimInfo.upstreamBaseUrl,
-              pid: shimInfo.pid,
-              reused: shimInfo.reused,
-            },
-          }
-        : {}),
+      baseUrl: codexBaseUrl(bound.baseUrl),
+      notice: CODEX_STREAMING_NOTICE,
       attribution: {
         enabled: record.enabled,
         wrapperFile: wrapper.file,

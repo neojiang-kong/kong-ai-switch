@@ -8,6 +8,7 @@ import SwiftUI
 /// typing stays in the CLI.
 struct MenuView: View {
     @ObservedObject var state: AppState
+    @ObservedObject var updater: AppUpdater
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -395,7 +396,7 @@ struct MenuView: View {
 
                     if state.selectedAgentId == "codex" {
                         Text(
-                            "Codex needs OpenAI Responses (/responses). Prefer Neo Demo’s openai model on aigw, or enable /responses on this data plane."
+                            "Codex talks straight to Kong (no local proxy) and needs /v1/responses streamed as SSE on this data plane."
                         )
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
@@ -686,7 +687,14 @@ struct MenuView: View {
                 Button("Quit") { NSApplication.shared.terminate(nil) }
             }
             .controlSize(.small)
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+
+            Divider()
+            UpdateRow(updater: updater)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
         }
     }
 
@@ -727,6 +735,9 @@ struct MenuView: View {
             }
             .controlSize(.small)
             .padding(.top, 2)
+
+            Divider()
+            UpdateRow(updater: updater)
         }
         .padding(14)
     }
@@ -742,6 +753,10 @@ struct MenuView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Button("Quit") { NSApplication.shared.terminate(nil) }
                 .controlSize(.small)
+
+            // A newer build may be exactly what fixes a missing CLI.
+            Divider()
+            UpdateRow(updater: updater)
         }
         .padding(14)
     }

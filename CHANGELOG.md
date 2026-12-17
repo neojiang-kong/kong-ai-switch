@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.23
+
+### Features
+- **Auto-update for the macOS app (Sparkle 2).** The app checks GitHub for a newer release on launch and every ~4 hours, shows a badge and an **Install…** banner in the panel when one exists, and has a **Check for Updates…** button with *Check automatically* / *Download automatically* checkboxes. An update downloads, is verified against an EdDSA signature, installs and relaunches without a manual download. Releases now publish `appcast.xml` next to `KongAISwitch-macOS.zip`; `macapp/make-release.sh` signs the zip and generates it, `macapp/scripts/verify-app.sh` checks a built bundle. `build-app.sh` now reads the version from `package.json`, derives a monotonic `CFBundleVersion` (X·10000+Y·100+Z), embeds and inside-out signs `Sparkle.framework`, and sets `SUFeedURL` / `SUPublicEDKey`. **The first updater-enabled version must still be installed manually**; older builds cannot self-update.
+
+### Changes
+- **Codex talks straight to Kong AI Gateway — no local proxy.** The local Responses SSE shim from 0.2.17 (`127.0.0.1:17832`) is removed. `use --agent codex` now writes `base_url = "<route>/v1"` so Codex calls `<route>/v1/responses` directly, and stops any old shim and deletes its `responses-shim.pid` / `responses-shim.json`. Codex needs Kong to stream `/v1/responses` as `text/event-stream` ending in `response.completed`; a data plane that buffers the reply as JSON makes Codex fail with "stream closed before response.completed". The Responses probe now checks `/v1/responses`.
+
 ## 0.2.22
 
 ### Features
